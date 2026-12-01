@@ -15,6 +15,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+
+    <!-- Native GPS & Background Location Permissions for Gym Protocol -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
 
     <!-- Camera & Flashlight Hardware Permissions for Desk QR Scanning -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -67,6 +73,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Recurring active awake surveillance cycles" />
         </service>
+
+        <service
+            android:name=".service.GymLocationService"
+            android:exported="false"
+            android:foregroundServiceType="location|mediaPlayback" />
 
         <service
             android:name=".service.PunishmentGauntletService"
