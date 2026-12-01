@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -41,12 +43,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.anekar.wakelock.data.WakelockSecurity
 import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.data.model.MissionDifficulty
-import com.anekar.wakelock.data.WakelockSecurity
 import com.anekar.wakelock.domain.math.MathMissionGenerator
 import com.anekar.wakelock.service.AlarmForegroundService
+import com.anekar.wakelock.service.GymLocationService
 import com.anekar.wakelock.service.PunishmentGauntletService
 import com.anekar.wakelock.service.WakeUpSurveillanceService
 import com.anekar.wakelock.ui.theme.*
@@ -70,11 +73,20 @@ fun formatCooldownTime(millis: Long): String {
     return String.format("%02dh %02dm %02ds", hours, minutes, seconds)
 }
 
+private fun formatGymTimerHms(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return String.format("%02d:%02d:%02d", h, m, s)
+}
+
 class AlarmTriggerActivity : ComponentActivity() {
 
     private var alarmId by mutableLongStateOf(-1L)
     private var isWakeUpCheck by mutableStateOf(false)
     private var isPunishment by mutableStateOf(false)
+    private var isGymMode by mutableStateOf(false)
     private var currentCheckNumber by mutableIntStateOf(1)
     private var totalChecksNumber by mutableIntStateOf(1)
     private var failedCheckIndex by mutableIntStateOf(0)
@@ -117,8 +129,32 @@ class AlarmTriggerActivity : ComponentActivity() {
         val prefs = getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE)
 
         alarmId = incomingIntent.getLongExtra("ALARM_ID", -1L)
-        isWakeUpCheck = incomingIntent.getBooleanExtra("IS_WAKEUP_CHECK", false)
         isPunishment = incomingIntent.getBooleanExtra("IS_PUNISHMENT", prefs.getBoolean("is_punishment_active", false))
+
+        if (isPunishment) {
+            // Punishment Gauntlet always takes absolute priority
+            isGymMode = false
+            isWakeUpCheck = false
+            isLockdownActive = true
+            prefs.edit()
+                .putBoolean("is_lockdown_active", true)
+                .putLong("active_alarm_id", alarmId)
+                .putBoolean("is_punishment_active", true)
+                .apply()
+            loadAlarmData(alarmId)
+            return
+        }
+
+        isGymMode = incomingIntent.getBooleanExtra("IS_GYM_MODE", false)
+        if (isGymMode) {
+            isWakeUpCheck = false
+            val isGymRinging = prefs.getBoolean("is_gym_alarm_ringing", false)
+            isLockdownActive = isGymRinging
+            loadAlarmData(if (alarmId > 0) alarmId else prefs.getLong("gym_alarm_id", -1L))
+            return
+        }
+
+        isWakeUpCheck = incomingIntent.getBooleanExtra("IS_WAKEUP_CHECK", false)
 
         failedCheckIndex = incomingIntent.getIntExtra(
             "FAILED_CHECK_INDEX",
@@ -143,7 +179,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         prefs.edit()
             .putBoolean("is_lockdown_active", true)
             .putLong("active_alarm_id", alarmId)
-            .putBoolean("is_punishment_active", isPunishment)
+            .putBoolean("is_punishment_active", false)
             .putBoolean("is_wakeup_active", isWakeUpCheck)
             .putInt("failed_check_index", failedCheckIndex)
             .apply()
@@ -163,6 +199,7 @@ class AlarmTriggerActivity : ComponentActivity() {
             putExtra("ALARM_ID", alarmId)
             putExtra("IS_WAKEUP_CHECK", isWakeUpCheck)
             putExtra("IS_PUNISHMENT", isPunishment)
+            putExtra("IS_GYM_MODE", isGymMode)
             putExtra("CURRENT_CHECK", currentCheckNumber)
             putExtra("TOTAL_CHECKS", totalChecksNumber)
             putExtra("FAILED_CHECK_INDEX", failedCheckIndex)
@@ -192,40 +229,347 @@ class AlarmTriggerActivity : ComponentActivity() {
     private fun TriggerScreenContent() {
         val alarm = currentAlarm
 
-        if (isWakeUpCheck) {
-            val requiresQrForCheck = alarm != null &&
-                                     alarm.qrPayload.isNotBlank() &&
-                                     currentCheckNumber <= alarm.qrChecksCount
-
-            if (requiresQrForCheck) {
-                WakeUpQrScannerScreen(
-                    currentCheck = currentCheckNumber,
-                    totalChecks = totalChecksNumber,
-                    expectedPayload = alarm!!.qrPayload,
-                    onVerified = { confirmAwakeSuccess() },
-                    onTimeout = { triggerCheckFailurePenalty(alarm) }
+        when {
+            isPunishment -> {
+                val resolvedAlarm = alarm ?: AlarmEntity(
+                    hour = 0,
+                    minute = 0,
+                    masterPinHash = "",
+                    penaltyRoundsCount = 100
                 )
-            } else {
-                WakeUpCheckScreen(
-                    currentCheck = currentCheckNumber,
-                    totalChecks = totalChecksNumber,
-                    onTimeout = { triggerCheckFailurePenalty(alarm) }
-                )
+                AlarmWorkflowScreen(resolvedAlarm)
             }
-        } else if (alarm != null || isPunishment) {
-            val resolvedAlarm = alarm ?: AlarmEntity(
-                hour = 0,
-                minute = 0,
-                masterPinHash = "",
-                penaltyRoundsCount = 100
-            )
-            AlarmWorkflowScreen(resolvedAlarm)
-        } else {
-            Box(
-                modifier = Modifier.fillMaxSize().background(PureBlack),
-                contentAlignment = Alignment.Center
+            isGymMode -> {
+                GymProtocolActiveScreen(alarm)
+            }
+            isWakeUpCheck -> {
+                val requiresQrForCheck = alarm != null &&
+                                         alarm.qrPayload.isNotBlank() &&
+                                         currentCheckNumber <= alarm.qrChecksCount
+
+                if (requiresQrForCheck) {
+                    WakeUpQrScannerScreen(
+                        currentCheck = currentCheckNumber,
+                        totalChecks = totalChecksNumber,
+                        expectedPayload = alarm!!.qrPayload,
+                        onVerified = { confirmAwakeSuccess() },
+                        onTimeout = { triggerCheckFailurePenalty(alarm) }
+                    )
+                } else {
+                    WakeUpCheckScreen(
+                        currentCheck = currentCheckNumber,
+                        totalChecks = totalChecksNumber,
+                        onTimeout = { triggerCheckFailurePenalty(alarm) }
+                    )
+                }
+            }
+            alarm != null -> {
+                AlarmWorkflowScreen(alarm)
+            }
+            else -> {
+                Box(
+                    modifier = Modifier.fillMaxSize().background(PureBlack),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = LaserGreen)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun GymProtocolActiveScreen(alarm: AlarmEntity?) {
+        val prefs = remember { getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE) }
+
+        var isGymActive by remember { mutableStateOf(prefs.getBoolean("is_gym_active", true)) }
+        var isRinging by remember { mutableStateOf(prefs.getBoolean("is_gym_alarm_ringing", true)) }
+        var isInsideGym by remember { mutableStateOf(prefs.getBoolean("is_currently_inside_gym", false)) }
+        var hasEverArrived by remember { mutableStateOf(prefs.getBoolean("gym_has_ever_arrived", false)) }
+        var accumulatedSec by remember { mutableIntStateOf(prefs.getInt("gym_accumulated_seconds", 0)) }
+        var targetSec by remember { mutableIntStateOf(prefs.getInt("gym_target_seconds", alarm?.gymStayTargetSeconds ?: 3600)) }
+        var windowEndTime by remember { mutableLongStateOf(prefs.getLong("gym_window_end_time", 0L)) }
+        var distanceToGym by remember { mutableFloatStateOf(prefs.getFloat("gym_last_distance_m", -1f)) }
+        var distanceToHome by remember { mutableFloatStateOf(prefs.getFloat("gym_last_home_distance_m", -1f)) }
+        var accuracyMeters by remember { mutableFloatStateOf(prefs.getFloat("gym_last_accuracy_m", -1f)) }
+        var statusText by remember { mutableStateOf(prefs.getString("gym_status_message", "ACQUIRING GPS...") ?: "ACQUIRING GPS...") }
+        var liveWindowRemainingMillis by remember {
+            mutableLongStateOf((windowEndTime - System.currentTimeMillis()).coerceAtLeast(0L))
+        }
+
+        var showPinDialog by remember { mutableStateOf(false) }
+        var wasOriginallyRinging by remember { mutableStateOf(isRinging) }
+
+        // Poll live GPS telemetry from GymLocationService every 500ms
+        LaunchedEffect(Unit) {
+            while (true) {
+                isGymActive = prefs.getBoolean("is_gym_active", false)
+                isRinging = prefs.getBoolean("is_gym_alarm_ringing", false)
+                isInsideGym = prefs.getBoolean("is_currently_inside_gym", false)
+                hasEverArrived = prefs.getBoolean("gym_has_ever_arrived", false)
+                accumulatedSec = prefs.getInt("gym_accumulated_seconds", 0)
+                targetSec = prefs.getInt("gym_target_seconds", alarm?.gymStayTargetSeconds ?: 3600).coerceAtLeast(1)
+                windowEndTime = prefs.getLong("gym_window_end_time", 0L)
+                distanceToGym = prefs.getFloat("gym_last_distance_m", -1f)
+                distanceToHome = prefs.getFloat("gym_last_home_distance_m", -1f)
+                accuracyMeters = prefs.getFloat("gym_last_accuracy_m", -1f)
+                statusText = prefs.getString("gym_status_message", "ACQUIRING GPS...") ?: "ACQUIRING GPS..."
+                liveWindowRemainingMillis = (windowEndTime - System.currentTimeMillis()).coerceAtLeast(0L)
+
+                // Release lockdown automatically once gym arrival silences the alarm
+                isLockdownActive = isRinging && isGymActive
+
+                if (!isGymActive && !isPunishment) {
+                    isLockdownActive = false
+                    finish()
+                    break
+                }
+
+                // Auto-dismiss full screen smoothly 2 seconds after arrival silences the alarm
+                if (wasOriginallyRinging && hasEverArrived && !isRinging) {
+                    wasOriginallyRinging = false
+                    isLockdownActive = false
+                    delay(2000L)
+                    finish()
+                    break
+                }
+
+                delay(500L)
+            }
+        }
+
+        val infiniteTransition = rememberInfiniteTransition(label = "gymPulse")
+        val pulseScale by infiniteTransition.animateFloat(
+            initialValue = 0.94f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "gymPulseScale"
+        )
+
+        val accentColor = when {
+            isRinging -> ThreatCrimson
+            isInsideGym -> LaserGreen
+            else -> WarningAmber
+        }
+
+        val progressRatio = (accumulatedSec.toFloat() / targetSec.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+
+        Box(
+            modifier = Modifier.fillMaxSize().background(PureBlack).padding(22.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                CircularProgressIndicator(color = LaserGreen)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = if (isRinging) "GYM LOCATION ALARM ACTIVE" else "GYM WORKOUT PROTOCOL",
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = accentColor,
+                    letterSpacing = 1.5.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = if (isRinging) {
+                        "NO DISMISS BUTTON // REACH GYM TO SILENCE ALARM"
+                    } else if (isInsideGym) {
+                        "ARRIVED AT GYM // WORKOUT TIMER RUNNING"
+                    } else {
+                        "TIMER PAUSED // RETURN TO GYM TO RESUME"
+                    },
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+
+                // Status Beacon Circle
+                Box(
+                    modifier = Modifier
+                        .size(160.dp)
+                        .scale(if (isRinging) pulseScale else 1f)
+                        .background(DarkSurface, CircleShape)
+                        .border(3.dp, accentColor, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = if (isInsideGym) Icons.Default.CheckCircle else Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(42.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (distanceToGym >= 0f) {
+                                if (distanceToGym < 1000f) "${distanceToGym.toInt()} m"
+                                else String.format("%.2f km", distanceToGym / 1000f)
+                            } else {
+                                "GPS..."
+                            },
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 22.sp,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = "TO GYM",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            color = TextMuted
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                // Live Telemetry Card
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, accentColor, RoundedCornerShape(8.dp)),
+                    colors = CardDefaults.cardColors(containerColor = DarkSurface),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = statusText,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = accentColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        HorizontalDivider(color = SubtleBorder, thickness = 1.dp)
+
+                        // Workout Progress
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("WORKOUT QUOTA", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                            Text(
+                                text = "${formatGymTimerHms(accumulatedSec)} / ${formatGymTimerHms(targetSec)}",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = if (isInsideGym) LaserGreen else TextPrimary
+                            )
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { progressRatio },
+                            modifier = Modifier.fillMaxWidth().height(5.dp),
+                            color = LaserGreen,
+                            trackColor = SubtleBorder
+                        )
+
+                        // Window Countdown
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("PENALTY DEADLINE", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                            Text(
+                                text = formatCooldownTime(liveWindowRemainingMillis),
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = WarningAmber
+                            )
+                        }
+
+                        // GPS Accuracy + Optional Home Shield Distance
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (accuracyMeters >= 0f) "GPS ACCURACY: ±${accuracyMeters.toInt()}m" else "GPS ACCURACY: --",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                color = TextSecondary
+                            )
+                            if (distanceToHome >= 0f) {
+                                Text(
+                                    text = "HOME: ${distanceToHome.toInt()}m",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Allow minimizing once alarm has been silenced by gym arrival
+                if (!isRinging) {
+                    Button(
+                        onClick = {
+                            isLockdownActive = false
+                            finish()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, LaserGreen, RoundedCornerShape(8.dp))
+                    ) {
+                        Text(
+                            text = "MINIMIZE (TRACKING CONTINUES IN BACKGROUND)",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = LaserGreen
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                }
+
+                Text(
+                    text = "[ EMERGENCY MASTER PIN ]",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = TextMuted,
+                    modifier = Modifier.clickable { showPinDialog = true }
+                )
+
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            if (showPinDialog && alarm != null) {
+                MasterPinVerificationDialog(
+                    correctHash = alarm.masterPinHash,
+                    isCooldownActive = false,
+                    cooldownRemainingMillis = 0L,
+                    onDismiss = { showPinDialog = false },
+                    onSuccess = {
+                        isLockdownActive = false
+                        val stopGymIntent = Intent(this@AlarmTriggerActivity, GymLocationService::class.java).apply {
+                            action = GymLocationService.ACTION_TERMINATE_WITH_PIN
+                        }
+                        startService(stopGymIntent)
+                        finish()
+                    }
+                )
             }
         }
     }
@@ -723,7 +1067,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         var activityWatchdogKey by remember { mutableIntStateOf(0) }
         var isAlarmCurrentlyBlasting by remember { mutableStateOf(false) }
 
-        // REAL-TIME TICKER FOR MASTER PIN COOLDOWN (Updates every second)
+        // REAL-TIME TICKER FOR MASTER PIN COOLDOWN
         val cooldownEndTime = remember { prefs.getLong("punishment_cooldown_end_time", 0L) }
         var liveCooldownMillis by remember {
             mutableLongStateOf((cooldownEndTime - System.currentTimeMillis()).coerceAtLeast(0L))
@@ -765,7 +1109,6 @@ class AlarmTriggerActivity : ComponentActivity() {
                 timeLeft--
             }
 
-            // TIMER HIT 0: TOTAL TIMEOUT
             isAlarmCurrentlyBlasting = true
             vibrateError(vibrator)
 
@@ -792,7 +1135,6 @@ class AlarmTriggerActivity : ComponentActivity() {
         }
 
         fun onUserActivityInput(digit: String? = null, isBackspace: Boolean = false) {
-            // Unconditionally mute sirens whenever user touches any key or backspace
             val muteGauntlet = Intent(this@AlarmTriggerActivity, PunishmentGauntletService::class.java).apply {
                 action = PunishmentGauntletService.ACTION_MUTE_SIREN
             }
@@ -853,7 +1195,6 @@ class AlarmTriggerActivity : ComponentActivity() {
                     trackColor = SubtleBorder
                 )
 
-                // LIVE HUD COUNTDOWN BANNER (Directly visible on screen)
                 if (isPunishment && liveCooldownMillis > 0L) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Card(
@@ -1096,7 +1437,11 @@ class AlarmTriggerActivity : ComponentActivity() {
     }
 
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {}
+    override fun onBackPressed() {
+        if (!isLockdownActive) {
+            finish()
+        }
+    }
 }
 
 @Composable
