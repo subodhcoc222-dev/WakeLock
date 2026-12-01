@@ -132,7 +132,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         isPunishment = incomingIntent.getBooleanExtra("IS_PUNISHMENT", prefs.getBoolean("is_punishment_active", false))
 
         if (isPunishment) {
-            // Punishment Gauntlet always takes absolute priority
+            // Punishment Gauntlet always stays strictly locked down
             isGymMode = false
             isWakeUpCheck = false
             isLockdownActive = true
@@ -147,9 +147,10 @@ class AlarmTriggerActivity : ComponentActivity() {
 
         isGymMode = incomingIntent.getBooleanExtra("IS_GYM_MODE", false)
         if (isGymMode) {
+            // Gym Mode allows switching apps (e.g. calls / Fake GPS) while alarm keeps ringing continuously in background
             isWakeUpCheck = false
-            val isGymRinging = prefs.getBoolean("is_gym_alarm_ringing", false)
-            isLockdownActive = isGymRinging
+            isLockdownActive = false
+            prefs.edit().putBoolean("is_lockdown_active", false).apply()
             loadAlarmData(if (alarmId > 0) alarmId else prefs.getLong("gym_alarm_id", -1L))
             return
         }
@@ -189,7 +190,7 @@ class AlarmTriggerActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (isLockdownActive) {
+        if (isLockdownActive && !isGymMode) {
             bringToFront()
         }
     }
@@ -284,7 +285,6 @@ class AlarmTriggerActivity : ComponentActivity() {
         var isGymActive by remember { mutableStateOf(prefs.getBoolean("is_gym_active", true)) }
         var isRinging by remember { mutableStateOf(prefs.getBoolean("is_gym_alarm_ringing", true)) }
         var isInsideGym by remember { mutableStateOf(prefs.getBoolean("is_currently_inside_gym", false)) }
-        var hasEverArrived by remember { mutableStateOf(prefs.getBoolean("gym_has_ever_arrived", false)) }
         var accumulatedSec by remember { mutableIntStateOf(prefs.getInt("gym_accumulated_seconds", 0)) }
         var targetSec by remember { mutableIntStateOf(prefs.getInt("gym_target_seconds", alarm?.gymStayTargetSeconds ?: 3600)) }
         var windowEndTime by remember { mutableLongStateOf(prefs.getLong("gym_window_end_time", 0L)) }
@@ -297,15 +297,14 @@ class AlarmTriggerActivity : ComponentActivity() {
         }
 
         var showPinDialog by remember { mutableStateOf(false) }
-        var wasOriginallyRinging by remember { mutableStateOf(isRinging) }
 
         // Poll live GPS telemetry from GymLocationService every 500ms
         LaunchedEffect(Unit) {
+            isLockdownActive = false
             while (true) {
                 isGymActive = prefs.getBoolean("is_gym_active", false)
                 isRinging = prefs.getBoolean("is_gym_alarm_ringing", false)
                 isInsideGym = prefs.getBoolean("is_currently_inside_gym", false)
-                hasEverArrived = prefs.getBoolean("gym_has_ever_arrived", false)
                 accumulatedSec = prefs.getInt("gym_accumulated_seconds", 0)
                 targetSec = prefs.getInt("gym_target_seconds", alarm?.gymStayTargetSeconds ?: 3600).coerceAtLeast(1)
                 windowEndTime = prefs.getLong("gym_window_end_time", 0L)
@@ -315,20 +314,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 statusText = prefs.getString("gym_status_message", "ACQUIRING GPS...") ?: "ACQUIRING GPS..."
                 liveWindowRemainingMillis = (windowEndTime - System.currentTimeMillis()).coerceAtLeast(0L)
 
-                // Release lockdown automatically once gym arrival silences the alarm
-                isLockdownActive = isRinging && isGymActive
-
                 if (!isGymActive && !isPunishment) {
-                    isLockdownActive = false
-                    finish()
-                    break
-                }
-
-                // Auto-dismiss full screen smoothly 2 seconds after arrival silences the alarm
-                if (wasOriginallyRinging && hasEverArrived && !isRinging) {
-                    wasOriginallyRinging = false
-                    isLockdownActive = false
-                    delay(2000L)
                     finish()
                     break
                 }
@@ -520,29 +506,32 @@ class AlarmTriggerActivity : ComponentActivity() {
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // Allow minimizing once alarm has been silenced by gym arrival
-                if (!isRinging) {
-                    Button(
-                        onClick = {
-                            isLockdownActive = false
-                            finish()
+                // Always allow minimizing Gym UI — alarm sound & GPS tracking continue uninterrupted in background
+                Button(
+                    onClick = {
+                        isLockdownActive = false
+                        finish()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, if (isRinging) SubtleBorder else LaserGreen, RoundedCornerShape(8.dp))
+                ) {
+                    Text(
+                        text = if (isRinging) {
+                            "MINIMIZE SCREEN (ALARM KEEPS RINGING)"
+                        } else {
+                            "MINIMIZE (TRACKING CONTINUES IN BACKGROUND)"
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, LaserGreen, RoundedCornerShape(8.dp))
-                    ) {
-                        Text(
-                            text = "MINIMIZE (TRACKING CONTINUES IN BACKGROUND)",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            color = LaserGreen
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(14.dp))
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        color = if (isRinging) TextPrimary else LaserGreen
+                    )
                 }
+
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
                     text = "[ EMERGENCY MASTER PIN ]",
@@ -1067,7 +1056,6 @@ class AlarmTriggerActivity : ComponentActivity() {
         var activityWatchdogKey by remember { mutableIntStateOf(0) }
         var isAlarmCurrentlyBlasting by remember { mutableStateOf(false) }
 
-        // REAL-TIME TICKER FOR MASTER PIN COOLDOWN
         val cooldownEndTime = remember { prefs.getLong("punishment_cooldown_end_time", 0L) }
         var liveCooldownMillis by remember {
             mutableLongStateOf((cooldownEndTime - System.currentTimeMillis()).coerceAtLeast(0L))
@@ -1086,7 +1074,6 @@ class AlarmTriggerActivity : ComponentActivity() {
             }
         }
 
-        // AUTO-MUTE SIREN AS SOON AS KEYPAD MOUNTS ON SCREEN
         LaunchedEffect(Unit) {
             val muteGauntlet = Intent(this@AlarmTriggerActivity, PunishmentGauntletService::class.java).apply {
                 action = PunishmentGauntletService.ACTION_MUTE_SIREN
@@ -1101,7 +1088,6 @@ class AlarmTriggerActivity : ComponentActivity() {
             isAlarmCurrentlyBlasting = false
         }
 
-        // WATCHDOG TIMER WITH HARD PROGRESS WIPEOUT ON 75s EXPIRY
         LaunchedEffect(currentRound, problem, activityWatchdogKey) {
             timeLeft = roundTimeCap
             while (timeLeft > 0) {
@@ -1438,7 +1424,7 @@ class AlarmTriggerActivity : ComponentActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (!isLockdownActive) {
+        if (!isLockdownActive || isGymMode) {
             finish()
         }
     }
