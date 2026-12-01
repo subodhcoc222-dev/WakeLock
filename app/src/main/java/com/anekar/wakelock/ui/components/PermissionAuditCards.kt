@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -51,18 +50,22 @@ data class PermissionState(
     val hasNotification: Boolean,
     val hasAccessibility: Boolean,
     val hasCamera: Boolean,
+    val hasFineLocation: Boolean,
+    val hasBackgroundLocation: Boolean,
     val isAutoStartAcknowledged: Boolean,
     val isOemClearanceAcknowledged: Boolean,
     val detectedOem: OemBrand
 ) {
     val isAllGranted: Boolean
-        get() = hasOverlay && 
-                hasExactAlarm && 
-                hasBatteryOpt && 
-                hasDeviceAdmin && 
-                hasNotification && 
-                hasAccessibility && 
-                hasCamera && 
+        get() = hasOverlay &&
+                hasExactAlarm &&
+                hasBatteryOpt &&
+                hasDeviceAdmin &&
+                hasNotification &&
+                hasAccessibility &&
+                hasCamera &&
+                hasFineLocation &&
+                hasBackgroundLocation &&
                 isAutoStartAcknowledged &&
                 (detectedOem == OemBrand.GENERIC || detectedOem == OemBrand.SAMSUNG || isOemClearanceAcknowledged)
 }
@@ -117,6 +120,18 @@ fun checkPermissions(context: Context): PermissionState {
         Manifest.permission.CAMERA
     ) == PackageManager.PERMISSION_GRANTED
 
+    val hasFineLocation = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+
+    val hasBackgroundLocation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+    } else true
+
     val expectedServiceName = "${context.packageName}/${AntiForceStopService::class.java.canonicalName}"
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,
@@ -132,6 +147,8 @@ fun checkPermissions(context: Context): PermissionState {
         hasNotification = hasNotification,
         hasAccessibility = hasAccessibility,
         hasCamera = hasCamera,
+        hasFineLocation = hasFineLocation,
+        hasBackgroundLocation = hasBackgroundLocation,
         isAutoStartAcknowledged = isAutoStartAck,
         isOemClearanceAcknowledged = isOemAck,
         detectedOem = oem
@@ -143,6 +160,18 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
     val context = LocalContext.current
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        onRefresh()
+    }
+
+    val fineLocationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        onRefresh()
+    }
+
+    val backgroundLocationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) {
         onRefresh()
@@ -165,7 +194,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
         AnimatedVisibility(visible = !state.hasOverlay, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "OVERLAY PERMISSION",
-                description = "Math Mission ko lockscreen ke upar forcefully show karne ke liye required hai.",
+                description = "Alarm aur Gym screen ko lockscreen ke upar forcefully show karne ke liye required hai.",
                 actionText = "GRANT OVERLAY"
             ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -260,7 +289,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
         AnimatedVisibility(visible = !state.hasBatteryOpt, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "BATTERY RESTRICTION REMOVAL",
-                description = "Background wake-up check timers ko OS sleep mode me na daal sake.",
+                description = "Background wake-up checks aur gym GPS tracking ko OS sleep mode me na daal sake.",
                 actionText = "SET TO UNRESTRICTED"
             ) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -276,7 +305,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
         AnimatedVisibility(visible = !state.hasDeviceAdmin, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "ANTI-UNINSTALL GUARD",
-                description = "Surveillance ke dauran app uninstall hone se rokta hai.",
+                description = "Surveillance ya Gym session ke dauran app uninstall hone se rokta hai.",
                 actionText = "ACTIVATE ADMIN"
             ) {
                 val adminComponent = ComponentName(context, WakelockAdminReceiver::class.java)
@@ -314,11 +343,43 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 7. Notification Card
+        // 7. GPS Precise Location Card (Step 1)
+        AnimatedVisibility(visible = !state.hasFineLocation, exit = fadeOut() + shrinkVertically()) {
+            AuditCard(
+                title = "PRECISE GPS LOCATION (GYM MODE)",
+                description = "Gym pahunchne par alarm auto-band karne aur workout timer track karne ke liye Precise Location zaroori hai.",
+                actionText = "GRANT PRECISE GPS"
+            ) {
+                fineLocationLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.ACCESS_FINE_LOCATION,
+                        Manifest.permission.ACCESS_COARSE_LOCATION
+                    )
+                )
+            }
+        }
+
+        // 8. Background Location Card (Step 2 - Allow All The Time)
+        AnimatedVisibility(
+            visible = state.hasFineLocation && !state.hasBackgroundLocation,
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            AuditCard(
+                title = "BACKGROUND GPS ('ALLOW ALL THE TIME')",
+                description = "Screen lock hone ya phone pocket me hone par bhi Gym GPS timer bina ruke chalne ke liye 'Allow all the time' select karein.",
+                actionText = "ALLOW ALL THE TIME"
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    backgroundLocationLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                }
+            }
+        }
+
+        // 9. Notification Card
         AnimatedVisibility(visible = !state.hasNotification, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "NOTIFICATION PERMISSION",
-                description = "Alarm head-up display aur sirens ke liye notification on karna zaroori hai.",
+                description = "Alarm head-up display, sirens aur gym progress bar ke liye notification on karna zaroori hai.",
                 actionText = "ALLOW NOTIFICATIONS"
             ) {
                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
@@ -328,7 +389,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 8. OEM Auto-Start Card
+        // 10. OEM Auto-Start Card
         AnimatedVisibility(visible = !state.isAutoStartAcknowledged, exit = fadeOut() + shrinkVertically()) {
             Card(
                 modifier = Modifier
