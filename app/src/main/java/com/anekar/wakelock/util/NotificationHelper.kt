@@ -15,10 +15,14 @@ object NotificationHelper {
     const val CHANNEL_ALARM_ID = "wakelock_alarm_channel"
     const val CHANNEL_SURVEILLANCE_ID = "wakelock_surveillance_channel"
     const val CHANNEL_PUNISHMENT_ID = "wakelock_punishment_channel"
+    const val CHANNEL_GYM_TRACKING_ID = "wakelock_gym_tracking_channel"
+    const val CHANNEL_GYM_ALERT_ID = "wakelock_gym_alert_channel"
 
     const val NOTIFICATION_ALARM_ID = 1001
     const val NOTIFICATION_SURVEILLANCE_ID = 1002
     const val NOTIFICATION_PUNISHMENT_ID = 1003
+    const val NOTIFICATION_GYM_ID = 1004
+    const val NOTIFICATION_GYM_COMPLETE_ID = 1005
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -57,9 +61,32 @@ object NotificationHelper {
                 lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
 
+            val gymTrackingChannel = NotificationChannel(
+                CHANNEL_GYM_TRACKING_ID,
+                "Gym Location Live Tracking",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Silent ongoing progress updates during active gym sessions"
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+
+            val gymAlertChannel = NotificationChannel(
+                CHANNEL_GYM_ALERT_ID,
+                "Gym Protocol Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "High-priority alerts for gym arrival and session completion"
+                enableVibration(true)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            }
+
             notificationManager.createNotificationChannel(alarmChannel)
             notificationManager.createNotificationChannel(surveillanceChannel)
             notificationManager.createNotificationChannel(punishmentChannel)
+            notificationManager.createNotificationChannel(gymTrackingChannel)
+            notificationManager.createNotificationChannel(gymAlertChannel)
         }
     }
 
@@ -68,6 +95,7 @@ object NotificationHelper {
             putExtra("ALARM_ID", alarmId)
             putExtra("IS_WAKEUP_CHECK", false)
             putExtra("IS_PUNISHMENT", false)
+            putExtra("IS_GYM_MODE", false)
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
