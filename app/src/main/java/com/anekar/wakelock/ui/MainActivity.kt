@@ -1,12 +1,18 @@
 package com.anekar.wakelock.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -29,8 +35,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,10 +57,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.anekar.wakelock.data.WakelockSecurity
 import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.data.model.MissionDifficulty
-import com.anekar.wakelock.data.WakelockSecurity
 import com.anekar.wakelock.receiver.AlarmScheduler
 import com.anekar.wakelock.ui.components.PermissionAuditCards
 import com.anekar.wakelock.ui.components.checkPermissions
@@ -70,6 +80,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
 
@@ -93,6 +104,31 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private fun formatDurationHm(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    return when {
+        h > 0 && m > 0 -> "${h}h ${m}m"
+        h > 0 -> "${h}h 00m"
+        else -> "${m}m"
+    }
+}
+
+private fun formatHmsCompact(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val h = safe / 3600
+    val m = (safe % 3600) / 60
+    val s = safe % 60
+    return String.format("%02d:%02d:%02d", h, m, s)
+}
+
+private fun computeMetersBetween(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Float {
+    val res = FloatArray(1)
+    Location.distanceBetween(lat1, lng1, lat2, lng2, res)
+    return res[0]
 }
 
 @Composable
@@ -127,7 +163,7 @@ fun SplashScreen() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "v1.0 // TAMPER-PROOF PROTOCOL",
+                text = "v2.0 // WAKE-UP + GYM GPS PROTOCOL",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 color = TextMuted,
@@ -151,11 +187,36 @@ fun MainDashboardScreen() {
     var activeCurrentCheck by remember { mutableIntStateOf(1) }
     var activeTotalChecks by remember { mutableIntStateOf(1) }
 
+    // Live Gym Session State
+    var isGymActive by remember { mutableStateOf(prefs.getBoolean("is_gym_active", false)) }
+    var gymAlarmId by remember { mutableLongStateOf(prefs.getLong("gym_alarm_id", -1L)) }
+    var isGymRinging by remember { mutableStateOf(prefs.getBoolean("is_gym_alarm_ringing", false)) }
+    var isInsideGym by remember { mutableStateOf(prefs.getBoolean("is_currently_inside_gym", false)) }
+    var gymAccumulatedSec by remember { mutableIntStateOf(prefs.getInt("gym_accumulated_seconds", 0)) }
+    var gymTargetSec by remember { mutableIntStateOf(prefs.getInt("gym_target_seconds", 3600)) }
+    var gymWindowEndTime by remember { mutableLongStateOf(prefs.getLong("gym_window_end_time", 0L)) }
+    var gymLastDistance by remember { mutableFloatStateOf(prefs.getFloat("gym_last_distance_m", -1f)) }
+    var gymStatusMessage by remember { mutableStateOf(prefs.getString("gym_status_message", "") ?: "") }
+
+    val isSystemLocked = isSurveillanceActive || isGymActive
+
     var showConfigDialog by remember { mutableStateOf(false) }
     var editingAlarm by remember { mutableStateOf<AlarmEntity?>(null) }
     var selectedAlarmForPin by remember { mutableStateOf<AlarmEntity?>(null) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var alarmForDeactivation by remember { mutableStateOf<AlarmEntity?>(null) }
+
+    fun syncLivePrefs() {
+        isGymActive = prefs.getBoolean("is_gym_active", false)
+        gymAlarmId = prefs.getLong("gym_alarm_id", -1L)
+        isGymRinging = prefs.getBoolean("is_gym_alarm_ringing", false)
+        isInsideGym = prefs.getBoolean("is_currently_inside_gym", false)
+        gymAccumulatedSec = prefs.getInt("gym_accumulated_seconds", 0)
+        gymTargetSec = prefs.getInt("gym_target_seconds", 3600).coerceAtLeast(1)
+        gymWindowEndTime = prefs.getLong("gym_window_end_time", 0L)
+        gymLastDistance = prefs.getFloat("gym_last_distance_m", -1f)
+        gymStatusMessage = prefs.getString("gym_status_message", "") ?: ""
+    }
 
     fun refreshAlarms() {
         CoroutineScope(Dispatchers.IO).launch {
@@ -172,7 +233,20 @@ fun MainDashboardScreen() {
                 isSurveillanceActive = isRunning
                 activeCurrentCheck = curCheck
                 activeTotalChecks = totChecks
+                syncLivePrefs()
             }
+        }
+    }
+
+    // Live 1-second HUD refresh while dashboard is open
+    LaunchedEffect(Unit) {
+        while (true) {
+            syncLivePrefs()
+            val activeInPrefs = prefs.getBoolean("is_surveillance_active", false)
+            if (activeInPrefs != isSurveillanceActive) {
+                refreshAlarms()
+            }
+            delay(1000L)
         }
     }
 
@@ -193,10 +267,10 @@ fun MainDashboardScreen() {
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    if (isSurveillanceActive) {
+                    if (isSystemLocked) {
                         Toast.makeText(
                             context,
-                            "SURVEILLANCE ACTIVE: SYSTEM LOCKED // CANNOT ADD PROTOCOLS",
+                            "ACTIVE PROTOCOL LOCKDOWN // CANNOT ADD PROTOCOLS RIGHT NOW",
                             Toast.LENGTH_LONG
                         ).show()
                     } else {
@@ -204,14 +278,14 @@ fun MainDashboardScreen() {
                         showConfigDialog = true
                     }
                 },
-                containerColor = if (isSurveillanceActive) DarkSurface else LaserGreen,
-                contentColor = if (isSurveillanceActive) TextMuted else PureBlack,
+                containerColor = if (isSystemLocked) DarkSurface else LaserGreen,
+                contentColor = if (isSystemLocked) TextMuted else PureBlack,
                 shape = CircleShape
             ) {
                 Icon(
                     Icons.Default.Add,
                     contentDescription = "Add Alarm Protocol",
-                    tint = if (isSurveillanceActive) TextMuted else PureBlack
+                    tint = if (isSystemLocked) TextMuted else PureBlack
                 )
             }
         }
@@ -248,16 +322,151 @@ fun MainDashboardScreen() {
                     Box(
                         modifier = Modifier
                             .background(DarkSurface, RoundedCornerShape(4.dp))
-                            .border(1.dp, if (permissionState.isAllGranted) LaserGreen else ThreatCrimson, RoundedCornerShape(4.dp))
+                            .border(
+                                1.dp,
+                                when {
+                                    isSystemLocked -> ThreatCrimson
+                                    permissionState.isAllGranted -> LaserGreen
+                                    else -> ThreatCrimson
+                                },
+                                RoundedCornerShape(4.dp)
+                            )
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = if (isSurveillanceActive) "SURVEILLANCE LOCKED" else if (permissionState.isAllGranted) "ARMED" else "UNPROTECTED",
+                            text = when {
+                                isGymActive -> "GYM SESSION LOCKED"
+                                isSurveillanceActive -> "SURVEILLANCE LOCKED"
+                                permissionState.isAllGranted -> "ARMED"
+                                else -> "UNPROTECTED"
+                            },
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
-                            color = if (isSurveillanceActive) ThreatCrimson else if (permissionState.isAllGranted) LaserGreen else ThreatCrimson
+                            color = when {
+                                isSystemLocked -> ThreatCrimson
+                                permissionState.isAllGranted -> LaserGreen
+                                else -> ThreatCrimson
+                            }
                         )
+                    }
+                }
+            }
+
+            // LIVE ACTIVE GYM SESSION BANNER
+            if (isGymActive) {
+                item {
+                    val accentColor = when {
+                        isGymRinging -> ThreatCrimson
+                        isInsideGym -> LaserGreen
+                        else -> WarningAmber
+                    }
+                    val remainingWindowMillis = (gymWindowEndTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                    val progress = (gymAccumulatedSec.toFloat() / gymTargetSec.toFloat()).coerceIn(0f, 1f)
+
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, accentColor, RoundedCornerShape(8.dp))
+                            .clickable {
+                                val openIntent = Intent(context, AlarmTriggerActivity::class.java).apply {
+                                    putExtra("ALARM_ID", gymAlarmId)
+                                    putExtra("IS_GYM_MODE", true)
+                                    putExtra("IS_WAKEUP_CHECK", false)
+                                    putExtra("IS_PUNISHMENT", false)
+                                }
+                                context.startActivity(openIntent)
+                            },
+                        colors = CardDefaults.cardColors(containerColor = ElevatedSurface),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (isInsideGym) Icons.Default.CheckCircle else Icons.Default.LocationOn,
+                                        contentDescription = null,
+                                        tint = accentColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = when {
+                                            isGymRinging -> "GYM ALARM RINGING"
+                                            isInsideGym -> "INSIDE GYM ✓ // TRACKING"
+                                            else -> "GYM SESSION PAUSED"
+                                        },
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.sp,
+                                        color = accentColor
+                                    )
+                                }
+                                Text(
+                                    text = "OPEN HUD →",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "QUOTA: ${formatHmsCompact(gymAccumulatedSec)} / ${formatHmsCompact(gymTargetSec)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = if (gymLastDistance >= 0f) {
+                                        if (gymLastDistance < 1000f) "${gymLastDistance.toInt()}m"
+                                        else String.format("%.2fkm", gymLastDistance / 1000f)
+                                    } else "GPS...",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = TextSecondary
+                                )
+                            }
+
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth().height(4.dp),
+                                color = LaserGreen,
+                                trackColor = SubtleBorder
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = gymStatusMessage.ifBlank { "TRACKING ACTIVE" },
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = TextMuted,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "DEADLINE: ${formatCooldownTime(remainingWindowMillis)}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WarningAmber
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -324,7 +533,7 @@ fun MainDashboardScreen() {
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             color = TextMuted,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -333,10 +542,10 @@ fun MainDashboardScreen() {
                     AlarmProtocolCard(
                         alarm = alarm,
                         onCardClick = {
-                            if (isSurveillanceActive) {
+                            if (isSystemLocked) {
                                 Toast.makeText(
                                     context,
-                                    "SURVEILLANCE ACTIVE // CANNOT MODIFY PROTOCOLS",
+                                    "ACTIVE PROTOCOL LOCKDOWN // CANNOT MODIFY PROTOCOLS",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
@@ -348,10 +557,10 @@ fun MainDashboardScreen() {
                             }
                         },
                         onToggle = {
-                            if (isSurveillanceActive) {
+                            if (isSystemLocked) {
                                 Toast.makeText(
                                     context,
-                                    "SURVEILLANCE ACTIVE // CANNOT TOGGLE PROTOCOL",
+                                    "ACTIVE PROTOCOL LOCKDOWN // CANNOT TOGGLE PROTOCOL",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
@@ -375,10 +584,10 @@ fun MainDashboardScreen() {
                             }
                         },
                         onDelete = {
-                            if (isSurveillanceActive) {
+                            if (isSystemLocked) {
                                 Toast.makeText(
                                     context,
-                                    "SURVEILLANCE ACTIVE // CANNOT DELETE PROTOCOL",
+                                    "ACTIVE PROTOCOL LOCKDOWN // CANNOT DELETE PROTOCOL",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
@@ -512,7 +721,6 @@ fun ProtocolDeactivationOptionsDialog(
                     color = TextSecondary
                 )
 
-                // OPTION 1: SKIP NEXT CYCLE
                 Button(
                     onClick = onSkipOnce,
                     colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
@@ -535,7 +743,6 @@ fun ProtocolDeactivationOptionsDialog(
                     }
                 }
 
-                // OPTION 2: PAUSE UNTIL SPECIFIC DATE
                 Button(
                     onClick = {
                         val calendar = Calendar.getInstance()
@@ -580,7 +787,6 @@ fun ProtocolDeactivationOptionsDialog(
                     }
                 }
 
-                // OPTION 3: TURN OFF INDEFINITELY
                 Button(
                     onClick = onTurnOffIndefinite,
                     colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
@@ -628,15 +834,64 @@ fun AlarmProtocolCard(
     }
     val timeFormatted = String.format("%02d:%02d", displayHour, alarm.minute)
 
+    val audioBadge = if (alarm.ringtoneUri.isNotBlank()) " • [CUSTOM AUDIO]" else ""
+
+    val suspensionBadge = when {
+        alarm.skipNextOnce -> " • [NEXT RUN SKIPPED]"
+        alarm.pauseUntilTimestamp > System.currentTimeMillis() -> {
+            val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
+            " • [PAUSED TILL ${sdf.format(alarm.pauseUntilTimestamp)}]"
+        }
+        else -> ""
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+            .border(
+                1.dp,
+                if (alarm.isGymMode && alarm.isEnabled) LaserGreen.copy(alpha = 0.45f) else SubtleBorder,
+                RoundedCornerShape(8.dp)
+            )
             .clickable { onCardClick() },
         colors = CardDefaults.cardColors(containerColor = DarkSurface),
         shape = RoundedCornerShape(8.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
+            // Mode Tag
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(ElevatedSurface, RoundedCornerShape(4.dp))
+                        .border(1.dp, if (alarm.isGymMode) LaserGreen else SubtleBorder, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (alarm.isGymMode) "GPS // GYM LOCATION" else "MORNING WAKE-UP",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = if (alarm.isGymMode) LaserGreen else TextSecondary
+                    )
+                }
+
+                if (alarm.isGymMode && alarm.hasHomeShield) {
+                    Text(
+                        text = "HOME SHIELD ON",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.sp,
+                        color = WarningAmber
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -684,57 +939,57 @@ fun AlarmProtocolCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            val taperText = if (alarm.taperIntervalSeconds > 0) {
-                val tInt = if (alarm.taperIntervalSeconds < 60) "${alarm.taperIntervalSeconds}s" else "${alarm.taperIntervalSeconds / 60}m"
-                val tDur = if (alarm.taperDurationSeconds < 60) "${alarm.taperDurationSeconds}s" else "${alarm.taperDurationSeconds / 60}m"
-                "⚡ TAPER ($tDur @ $tInt) ➔ "
-            } else {
-                ""
-            }
-            val intervalDisplay = when {
-                alarm.wakeUpIntervalSeconds < 60 -> "${alarm.wakeUpIntervalSeconds}s"
-                else -> "${alarm.wakeUpIntervalSeconds / 60}m"
-            }
-            val durationDisplay = when {
-                alarm.wakeUpTotalDurationSeconds < 3600 -> "${alarm.wakeUpTotalDurationSeconds / 60}m"
-                else -> "${alarm.wakeUpTotalDurationSeconds / 3600}h"
-            }
-
-            val qrBadge = if (alarm.qrPayload.isNotBlank()) {
-                val countText = if (alarm.qrChecksCount > 0) "QR: 1st ${alarm.qrChecksCount} checks" else "QR: Alarm only"
-                " • [$countText]"
-            } else {
-                ""
-            }
-
-            val audioBadge = if (alarm.ringtoneUri.isNotBlank()) " • [CUSTOM SIREN]" else ""
-
-            val suspensionBadge = when {
-                alarm.skipNextOnce -> " • [NEXT RUN SKIPPED]"
-                alarm.pauseUntilTimestamp > System.currentTimeMillis() -> {
-                    val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
-                    " • [PAUSED TILL ${sdf.format(alarm.pauseUntilTimestamp)}]"
-                }
-                else -> ""
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            if (alarm.isGymMode) {
+                val stayDisplay = formatDurationHm(alarm.gymStayTargetSeconds)
+                val windowDisplay = formatDurationHm(alarm.gymWindowDurationSeconds)
                 Text(
-                    text = "${alarm.missionDifficulty.displayName} [x${alarm.roundsCount}]",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = TextSecondary
-                )
-                Text(text = "•", color = TextMuted)
-                Text(
-                    text = "CHECK: $taperText$intervalDisplay / $durationDisplay$qrBadge$audioBadge$suspensionBadge",
+                    text = "STAY: $stayDisplay • WINDOW: $windowDisplay • RADIUS: ${alarm.gymRadiusMeters}m$audioBadge$suspensionBadge",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = if (suspensionBadge.isNotEmpty()) WarningAmber else LaserGreen
                 )
+            } else {
+                val taperText = if (alarm.taperIntervalSeconds > 0) {
+                    val tInt = if (alarm.taperIntervalSeconds < 60) "${alarm.taperIntervalSeconds}s" else "${alarm.taperIntervalSeconds / 60}m"
+                    val tDur = if (alarm.taperDurationSeconds < 60) "${alarm.taperDurationSeconds}s" else "${alarm.taperDurationSeconds / 60}m"
+                    "⚡ TAPER ($tDur @ $tInt) ➔ "
+                } else {
+                    ""
+                }
+                val intervalDisplay = when {
+                    alarm.wakeUpIntervalSeconds < 60 -> "${alarm.wakeUpIntervalSeconds}s"
+                    else -> "${alarm.wakeUpIntervalSeconds / 60}m"
+                }
+                val durationDisplay = when {
+                    alarm.wakeUpTotalDurationSeconds < 3600 -> "${alarm.wakeUpTotalDurationSeconds / 60}m"
+                    else -> "${alarm.wakeUpTotalDurationSeconds / 3600}h"
+                }
+
+                val qrBadge = if (alarm.qrPayload.isNotBlank()) {
+                    val countText = if (alarm.qrChecksCount > 0) "QR: 1st ${alarm.qrChecksCount} checks" else "QR: Alarm only"
+                    " • [$countText]"
+                } else {
+                    ""
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${alarm.missionDifficulty.displayName} [x${alarm.roundsCount}]",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                    Text(text = "•", color = TextMuted)
+                    Text(
+                        text = "CHECK: $taperText$intervalDisplay / $durationDisplay$qrBadge$audioBadge$suspensionBadge",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = if (suspensionBadge.isNotEmpty()) WarningAmber else LaserGreen
+                    )
+                }
             }
         }
     }
@@ -747,27 +1002,56 @@ fun AddOrEditProtocolDialog(
     onSave: (AlarmEntity) -> Unit
 ) {
     val context = LocalContext.current
-    var hour24 by remember { mutableIntStateOf(alarmToEdit?.hour ?: 5) }
+
+    // Protocol Mode Toggle
+    var isGymMode by remember { mutableStateOf(alarmToEdit?.isGymMode ?: false) }
+
+    var hour24 by remember { mutableIntStateOf(alarmToEdit?.hour ?: if (isGymMode) 18 else 5) }
     var minute by remember { mutableIntStateOf(alarmToEdit?.minute ?: 0) }
     val selectedDays = remember {
         mutableStateListOf<Int>().apply {
             addAll(alarmToEdit?.daysOfWeek ?: listOf(1, 2, 3, 4, 5, 6, 7))
         }
     }
+
+    // Morning Wake-Up State
     var difficulty by remember { mutableStateOf(alarmToEdit?.missionDifficulty ?: MissionDifficulty.TWO_DIGIT) }
     var rounds by remember { mutableIntStateOf(alarmToEdit?.roundsCount ?: 5) }
-
     var taperIntervalSec by remember { mutableIntStateOf(alarmToEdit?.taperIntervalSeconds ?: 300) }
     var taperDurationSec by remember { mutableIntStateOf(alarmToEdit?.taperDurationSeconds ?: 1800) }
-
     var wakeIntervalSec by remember { mutableIntStateOf(alarmToEdit?.wakeUpIntervalSeconds ?: 600) }
     var wakeDurationSec by remember { mutableIntStateOf(alarmToEdit?.wakeUpTotalDurationSeconds ?: 7200) }
-
     var qrPayload by remember { mutableStateOf(alarmToEdit?.qrPayload ?: "") }
     var qrChecksCount by remember { mutableIntStateOf(alarmToEdit?.qrChecksCount ?: 3) }
     var showQrRegistrationScanner by remember { mutableStateOf(false) }
 
-    // CUSTOM SIREN FILE
+    // Gym Location Protocol State
+    val initStaySec = alarmToEdit?.gymStayTargetSeconds ?: 3600
+    var gymStayHours by remember { mutableIntStateOf(initStaySec / 3600) }
+    var gymStayMinutes by remember { mutableIntStateOf((initStaySec % 3600) / 60) }
+
+    val initWindowSec = alarmToEdit?.gymWindowDurationSeconds ?: 10800
+    var gymWindowHours by remember { mutableIntStateOf(initWindowSec / 3600) }
+    var gymWindowMinutes by remember { mutableIntStateOf((initWindowSec % 3600) / 60) }
+
+    var gymLat by remember { mutableDoubleStateOf(alarmToEdit?.gymLat ?: 0.0) }
+    var gymLng by remember { mutableDoubleStateOf(alarmToEdit?.gymLng ?: 0.0) }
+    var gymRadiusMeters by remember { mutableIntStateOf(alarmToEdit?.gymRadiusMeters ?: 45) }
+    var gymAccuracyGateMeters by remember { mutableIntStateOf(alarmToEdit?.gymAccuracyGateMeters ?: 35) }
+
+    var hasHomeShield by remember { mutableStateOf(alarmToEdit?.hasHomeShield ?: false) }
+    var homeLat by remember { mutableDoubleStateOf(alarmToEdit?.homeLat ?: 0.0) }
+    var homeLng by remember { mutableDoubleStateOf(alarmToEdit?.homeLng ?: 0.0) }
+    var homeExclusionMeters by remember { mutableIntStateOf(alarmToEdit?.homeExclusionMeters ?: 35) }
+
+    var showGymCalibrator by remember { mutableStateOf(false) }
+    var showHomeCalibrator by remember { mutableStateOf(false) }
+    var manualGymCoordInput by remember { mutableStateOf("") }
+    var manualHomeCoordInput by remember { mutableStateOf("") }
+    var showManualGymInput by remember { mutableStateOf(false) }
+    var showManualHomeInput by remember { mutableStateOf(false) }
+
+    // CUSTOM SIREN / BEEP FILE
     var customAudioPath by remember { mutableStateOf(alarmToEdit?.ringtoneUri ?: "") }
     val audioFilePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -782,7 +1066,7 @@ fun AddOrEditProtocolDialog(
                     }
                 }
                 customAudioPath = targetFile.absolutePath
-                Toast.makeText(context, "CUSTOM SIREN ARMED ✓", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "CUSTOM AUDIO ARMED ✓", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 e.printStackTrace()
                 Toast.makeText(context, "FAILED TO LOAD AUDIO", Toast.LENGTH_SHORT).show()
@@ -822,9 +1106,71 @@ fun AddOrEditProtocolDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // 0. MODE SWITCHER (MORNING WAKE-UP vs GYM LOCATION)
+                item {
+                    Text("PROTOCOL TYPE", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (!isGymMode) LaserGreen else ElevatedSurface, RoundedCornerShape(6.dp))
+                                .border(1.dp, if (!isGymMode) LaserGreen else SubtleBorder, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    isGymMode = false
+                                    if (alarmToEdit == null) {
+                                        hour24 = 5
+                                        minute = 0
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "MORNING WAKE-UP",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = if (!isGymMode) PureBlack else TextSecondary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(if (isGymMode) LaserGreen else ElevatedSurface, RoundedCornerShape(6.dp))
+                                .border(1.dp, if (isGymMode) LaserGreen else SubtleBorder, RoundedCornerShape(6.dp))
+                                .clickable {
+                                    isGymMode = true
+                                    if (alarmToEdit == null) {
+                                        hour24 = 18
+                                        minute = 0
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "GYM LOCATION",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = if (isGymMode) PureBlack else TextSecondary
+                            )
+                        }
+                    }
+                }
+
                 // 1. Time Selector
                 item {
-                    Text("TARGET TIME (TAP TO CHANGE)", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                    Text(
+                        text = if (isGymMode) "GYM ALARM START TIME (TAP TO CHANGE)" else "TARGET TIME (TAP TO CHANGE)",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
@@ -912,35 +1258,249 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // 3. PHYSICAL DESK QR ANCHOR
-                item {
-                    Text(
-                        text = "PHYSICAL DESK QR ANCHOR",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (qrPayload.isNotBlank()) LaserGreen else TextMuted
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
+                // =========================================================
+                // GYM LOCATION PROTOCOL CONFIGURATION BLOCK
+                // =========================================================
+                if (isGymMode) {
+                    // GYM STAY DURATION (EXACT HOURS & MINUTES)
+                    item {
+                        ExactHoursMinutesPicker(
+                            title = "GYM STAY TIMER (REQUIRED WORKOUT TIME)",
+                            hours = gymStayHours,
+                            minutes = gymStayMinutes,
+                            maxHours = 5,
+                            accentColor = LaserGreen,
+                            quickPresets = listOf(
+                                Triple(0, 2, "2m (Test)"),
+                                Triple(0, 45, "45m"),
+                                Triple(1, 0, "1h 00m"),
+                                Triple(1, 30, "1h 30m"),
+                                Triple(2, 0, "2h 00m")
+                            ),
+                            onHoursChange = { gymStayHours = it },
+                            onMinutesChange = { gymStayMinutes = it }
+                        )
+                    }
 
-                    if (qrPayload.isBlank()) {
-                        Button(
-                            onClick = { showQrRegistrationScanner = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth().border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+                    // TOTAL PENALTY WINDOW (EXACT HOURS & MINUTES)
+                    item {
+                        ExactHoursMinutesPicker(
+                            title = "TOTAL PENALTY WINDOW (DEADLINE)",
+                            hours = gymWindowHours,
+                            minutes = gymWindowMinutes,
+                            maxHours = 12,
+                            accentColor = WarningAmber,
+                            quickPresets = listOf(
+                                Triple(0, 5, "5m (Test)"),
+                                Triple(2, 0, "2h 00m"),
+                                Triple(3, 0, "3h 00m"),
+                                Triple(4, 0, "4h 00m")
+                            ),
+                            onHoursChange = { gymWindowHours = it },
+                            onMinutesChange = { gymWindowMinutes = it }
+                        )
+                    }
+
+                    // DISTANCE PRESET (CLOSE 120m vs FAR 1km+)
+                    item {
+                        Text(
+                            text = "S-TIER GPS PRECISION PRESET",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = LaserGreen
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = LaserGreen)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("SCAN & REGISTER DESK QR", color = LaserGreen, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            FilterChip(
+                                selected = gymRadiusMeters <= 55 && hasHomeShield,
+                                onClick = {
+                                    gymRadiusMeters = 45
+                                    homeExclusionMeters = 35
+                                    gymAccuracyGateMeters = 30
+                                    hasHomeShield = true
+                                },
+                                label = { Text("CLOSE GYM (120m)", fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LaserGreen,
+                                    selectedLabelColor = PureBlack
+                                )
+                            )
+                            FilterChip(
+                                selected = gymRadiusMeters >= 100 && !hasHomeShield,
+                                onClick = {
+                                    gymRadiusMeters = 120
+                                    gymAccuracyGateMeters = 50
+                                    hasHomeShield = false
+                                },
+                                label = { Text("FAR GYM (1km+)", fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = LaserGreen,
+                                    selectedLabelColor = PureBlack
+                                )
+                            )
                         }
-                    } else {
+                    }
+
+                    // GYM ANCHOR CALIBRATION
+                    item {
+                        val isGymSet = gymLat != 0.0 || gymLng != 0.0
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(ElevatedSurface, RoundedCornerShape(8.dp))
-                                .border(1.dp, LaserGreen, RoundedCornerShape(8.dp))
-                                .padding(12.dp)
+                                .border(1.dp, if (isGymSet) LaserGreen else ThreatCrimson, RoundedCornerShape(8.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isGymSet) "GYM ANCHOR LOCKED ✓" else "GYM LOCATION REQUIRED",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = if (isGymSet) LaserGreen else ThreatCrimson
+                                )
+                                Text(
+                                    text = if (showManualGymInput) "HIDE MANUAL" else "PASTE COORDS",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = TextSecondary,
+                                    modifier = Modifier.clickable { showManualGymInput = !showManualGymInput }
+                                )
+                            }
+
+                            if (isGymSet) {
+                                Text(
+                                    text = String.format(Locale.US, "LAT: %.6f  |  LNG: %.6f", gymLat, gymLng),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp,
+                                    color = TextPrimary
+                                )
+                            }
+
+                            Button(
+                                onClick = { showGymCalibrator = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = PureBlack),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, LaserGreen, RoundedCornerShape(6.dp))
+                            ) {
+                                Icon(Icons.Default.LocationOn, contentDescription = null, tint = LaserGreen, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGymSet) "RE-CALIBRATE GYM (15s GPS)" else "CALIBRATE AT GYM (15s GPS)",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = LaserGreen
+                                )
+                            }
+
+                            if (showManualGymInput) {
+                                OutlinedTextField(
+                                    value = manualGymCoordInput,
+                                    onValueChange = { manualGymCoordInput = it },
+                                    label = { Text("Paste lat, lng (e.g. 16.6913, 74.2448)", fontSize = 10.sp) },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = LaserGreen,
+                                        unfocusedBorderColor = SubtleBorder
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Button(
+                                    onClick = {
+                                        val parts = manualGymCoordInput.split(",")
+                                        val pLat = parts.getOrNull(0)?.trim()?.toDoubleOrNull()
+                                        val pLng = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
+                                        if (pLat != null && pLng != null && pLat in -90.0..90.0 && pLng in -180.0..180.0) {
+                                            gymLat = pLat
+                                            gymLng = pLng
+                                            showManualGymInput = false
+                                            Toast.makeText(context, "GYM COORDINATES SAVED ✓", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            Toast.makeText(context, "INVALID FORMAT (Use: lat, lng)", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = LaserGreen),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("APPLY GYM COORDINATES", color = PureBlack, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            // Gym Radius Fine Tuning
+                            HorizontalDivider(color = SubtleBorder, thickness = 1.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("GYM ZONE RADIUS", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    SmallStepButton("-") { if (gymRadiusMeters > 25) gymRadiusMeters -= 5 }
+                                    Text(
+                                        text = "${gymRadiusMeters}m",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = LaserGreen,
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    )
+                                    SmallStepButton("+") { if (gymRadiusMeters < 250) gymRadiusMeters += 5 }
+                                }
+                            }
+
+                            // Accuracy Gate Fine Tuning
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("GPS ACCURACY GATE", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf(25, 35, 50).forEach { gate ->
+                                        Box(
+                                            modifier = Modifier
+                                                .background(if (gymAccuracyGateMeters == gate) LaserGreen else PureBlack, RoundedCornerShape(4.dp))
+                                                .border(1.dp, SubtleBorder, RoundedCornerShape(4.dp))
+                                                .clickable { gymAccuracyGateMeters = gate }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = "≤${gate}m",
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (gymAccuracyGateMeters == gate) PureBlack else TextSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // HOME EXCLUSION SHIELD (FOR 120m CLOSE GYM)
+                    item {
+                        val isHomeSet = homeLat != 0.0 || homeLng != 0.0
+                        val isGymSet = gymLat != 0.0 || gymLng != 0.0
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(ElevatedSurface, RoundedCornerShape(8.dp))
+                                .border(1.dp, if (hasHomeShield) WarningAmber else SubtleBorder, RoundedCornerShape(8.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -949,51 +1509,363 @@ fun AddOrEditProtocolDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "TARGET ANCHOR LINKED ✓",
+                                        text = "HOME EXCLUSION SHIELD",
                                         fontFamily = FontFamily.Monospace,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
-                                        color = LaserGreen
+                                        color = if (hasHomeShield) WarningAmber else TextPrimary
                                     )
                                     Text(
-                                        text = if (qrPayload.length > 25) qrPayload.take(22) + "..." else qrPayload,
-                                        fontFamily = FontFamily.Monospace,
+                                        text = "Essential for close gyms (~120m) so GPS drift at home never counts.",
                                         fontSize = 10.sp,
-                                        color = TextSecondary
+                                        color = TextMuted
                                     )
                                 }
-                                Row {
-                                    TextButton(onClick = { showQrRegistrationScanner = true }) {
-                                        Text("RE-SCAN", color = LaserGreen, fontSize = 11.sp)
+                                Switch(
+                                    checked = hasHomeShield,
+                                    onCheckedChange = { hasHomeShield = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = WarningAmber,
+                                        checkedTrackColor = PureBlack
+                                    )
+                                )
+                            }
+
+                            if (hasHomeShield) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = if (isHomeSet) "HOME LOCKED ✓" else "CALIBRATE HOME REQUIRED",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isHomeSet) LaserGreen else ThreatCrimson
+                                    )
+                                    Text(
+                                        text = if (showManualHomeInput) "HIDE MANUAL" else "PASTE COORDS",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = TextSecondary,
+                                        modifier = Modifier.clickable { showManualHomeInput = !showManualHomeInput }
+                                    )
+                                }
+
+                                if (isHomeSet) {
+                                    Text(
+                                        text = String.format(Locale.US, "LAT: %.6f  |  LNG: %.6f", homeLat, homeLng),
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        color = TextPrimary
+                                    )
+                                }
+
+                                Button(
+                                    onClick = { showHomeCalibrator = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = PureBlack),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, WarningAmber, RoundedCornerShape(6.dp))
+                                ) {
+                                    Icon(Icons.Default.Home, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isHomeSet) "RE-CALIBRATE HOME (15s GPS)" else "SET HOME LOCATION (15s GPS)",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = WarningAmber
+                                    )
+                                }
+
+                                if (showManualHomeInput) {
+                                    OutlinedTextField(
+                                        value = manualHomeCoordInput,
+                                        onValueChange = { manualHomeCoordInput = it },
+                                        label = { Text("Paste home lat, lng", fontSize = 10.sp) },
+                                        singleLine = true,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = WarningAmber,
+                                            unfocusedBorderColor = SubtleBorder
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val parts = manualHomeCoordInput.split(",")
+                                            val pLat = parts.getOrNull(0)?.trim()?.toDoubleOrNull()
+                                            val pLng = parts.getOrNull(1)?.trim()?.toDoubleOrNull()
+                                            if (pLat != null && pLng != null && pLat in -90.0..90.0 && pLng in -180.0..180.0) {
+                                                homeLat = pLat
+                                                homeLng = pLng
+                                                showManualHomeInput = false
+                                                Toast.makeText(context, "HOME COORDINATES SAVED ✓", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "INVALID FORMAT (Use: lat, lng)", Toast.LENGTH_SHORT).show()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = WarningAmber),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text("APPLY HOME COORDINATES", color = PureBlack, fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
-                                    IconButton(onClick = { qrPayload = "" }) {
-                                        Icon(Icons.Default.Close, contentDescription = "Clear QR", tint = ThreatCrimson)
+                                }
+
+                                // Home Exclusion Radius Stepper
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("HOME SHIELD RADIUS", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        SmallStepButton("-") { if (homeExclusionMeters > 15) homeExclusionMeters -= 5 }
+                                        Text(
+                                            text = "${homeExclusionMeters}m",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = WarningAmber,
+                                            modifier = Modifier.padding(horizontal = 12.dp)
+                                        )
+                                        SmallStepButton("+") { if (homeExclusionMeters < 100) homeExclusionMeters += 5 }
+                                    }
+                                }
+
+                                // Live Distance Separation Audit between Home & Gym
+                                if (isHomeSet && isGymSet) {
+                                    val separation = computeMetersBetween(homeLat, homeLng, gymLat, gymLng)
+                                    val safeMargin = separation > (gymRadiusMeters + homeExclusionMeters)
+                                    Text(
+                                        text = if (safeMargin) {
+                                            "HOME ↔ GYM SEPARATION: ${separation.toInt()}m ✓ ZERO OVERLAP"
+                                        } else {
+                                            "HOME ↔ GYM: ${separation.toInt()}m (VORONOI MIDPOINT ACTIVE)"
+                                        },
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (safeMargin) LaserGreen else WarningAmber
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // =========================================================
+                    // MORNING WAKE-UP CONFIGURATION BLOCK (100% INTACT)
+                    // =========================================================
+                    // 3. PHYSICAL DESK QR ANCHOR
+                    item {
+                        Text(
+                            text = "PHYSICAL DESK QR ANCHOR",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (qrPayload.isNotBlank()) LaserGreen else TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        if (qrPayload.isBlank()) {
+                            Button(
+                                onClick = { showQrRegistrationScanner = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, tint = LaserGreen)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("SCAN & REGISTER DESK QR", color = LaserGreen, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(ElevatedSurface, RoundedCornerShape(8.dp))
+                                    .border(1.dp, LaserGreen, RoundedCornerShape(8.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "TARGET ANCHOR LINKED ✓",
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            color = LaserGreen
+                                        )
+                                        Text(
+                                            text = if (qrPayload.length > 25) qrPayload.take(22) + "..." else qrPayload,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.sp,
+                                            color = TextSecondary
+                                        )
+                                    }
+                                    Row {
+                                        TextButton(onClick = { showQrRegistrationScanner = true }) {
+                                            Text("RE-SCAN", color = LaserGreen, fontSize = 11.sp)
+                                        }
+                                        IconButton(onClick = { qrPayload = "" }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Clear QR", tint = ThreatCrimson)
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Text("MANDATORY QR SCAN CHECKS", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                                Spacer(modifier = Modifier.height(6.dp))
+
+                                val qrOptions = listOf(
+                                    0 to "0 (Alarm Only)",
+                                    1 to "1 Check",
+                                    2 to "2 Checks",
+                                    3 to "3 Checks (Rec)",
+                                    4 to "4 Checks",
+                                    5 to "5 Checks",
+                                    6 to "6 Checks"
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    qrOptions.forEach { (count, label) ->
+                                        FilterChip(
+                                            selected = qrChecksCount == count,
+                                            onClick = { qrChecksCount = count },
+                                            label = { Text(label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = LaserGreen,
+                                                selectedLabelColor = PureBlack
+                                            )
+                                        )
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text("MANDATORY QR SCAN CHECKS", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                    // 6. Normal Math Rounds
+                    item {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text("NORMAL MATH ROUNDS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = { if (rounds > 1) rounds-- },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.size(48.dp).border(1.dp, SubtleBorder, RoundedCornerShape(6.dp)),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text("-", fontSize = 22.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                }
+
+                                Text(
+                                    text = String.format("%02d", rounds),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = LaserGreen,
+                                    modifier = Modifier.padding(horizontal = 28.dp)
+                                )
+
+                                Button(
+                                    onClick = { if (rounds < 50) rounds++ },
+                                    colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.size(48.dp).border(1.dp, SubtleBorder, RoundedCornerShape(6.dp)),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) {
+                                    Text("+", fontSize = 22.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    // 7. Difficulty
+                    item {
+                        Text("MISSION DIFFICULTY (6-CHAIN)", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        MissionDifficulty.entries.forEach { diff ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clickable { difficulty = diff }.padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(
+                                    selected = difficulty == diff,
+                                    onClick = { difficulty = diff },
+                                    colors = RadioButtonDefaults.colors(selectedColor = LaserGreen)
+                                )
+                                Text(diff.displayName, fontSize = 13.sp, color = TextPrimary)
+                            }
+                        }
+                    }
+
+                    // 8. Taper Interval & Durations
+                    item {
+                        Text(
+                            text = "PHASE 1: TAPER CHECK INTERVAL",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (taperIntervalSec > 0) LaserGreen else TextMuted
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val taperIntervals = listOf(
+                            0 to "OFF",
+                            30 to "30s (Test)",
+                            60 to "1m (Test)",
+                            120 to "2m (Test)",
+                            300 to "5m (Prod)",
+                            600 to "10m"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            taperIntervals.forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = taperIntervalSec == sec,
+                                    onClick = { taperIntervalSec = sec },
+                                    label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = LaserGreen,
+                                        selectedLabelColor = PureBlack
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    if (taperIntervalSec > 0) {
+                        item {
+                            Text("PHASE 1: TAPER DURATION", fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = LaserGreen)
                             Spacer(modifier = Modifier.height(6.dp))
-
-                            val qrOptions = listOf(
-                                0 to "0 (Alarm Only)",
-                                1 to "1 Check",
-                                2 to "2 Checks",
-                                3 to "3 Checks (Rec)",
-                                4 to "4 Checks",
-                                5 to "5 Checks",
-                                6 to "6 Checks"
+                            val taperDurations = listOf(
+                                60 to "1m (Test)",
+                                120 to "2m (Test)",
+                                300 to "5m (Test)",
+                                900 to "15m",
+                                1800 to "30m (Prod)"
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                qrOptions.forEach { (count, label) ->
+                                taperDurations.forEach { (sec, label) ->
                                     FilterChip(
-                                        selected = qrChecksCount == count,
-                                        onClick = { qrChecksCount = count },
-                                        label = { Text(label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
+                                        selected = taperDurationSec == sec,
+                                        onClick = { taperDurationSec = sec },
+                                        label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
                                         colors = FilterChipDefaults.filterChipColors(
                                             selectedContainerColor = LaserGreen,
                                             selectedLabelColor = PureBlack
@@ -1003,11 +1875,78 @@ fun AddOrEditProtocolDialog(
                             }
                         }
                     }
+
+                    // 9. Regular Checks & Total Duration
+                    item {
+                        Text("REGULAR CHECK INTERVAL", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val intervals = listOf(
+                            30 to "30s (Test)",
+                            60 to "1m (Test)",
+                            120 to "2m (Test)",
+                            300 to "5m",
+                            600 to "10m",
+                            900 to "15m",
+                            1200 to "20m"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            intervals.forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = wakeIntervalSec == sec,
+                                    onClick = { wakeIntervalSec = sec },
+                                    label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = LaserGreen,
+                                        selectedLabelColor = PureBlack
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    item {
+                        Text("TOTAL SURVEILLANCE DURATION", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val durations = listOf(
+                            60 to "1m (Test)",
+                            120 to "2m (Test)",
+                            300 to "5m (Test)",
+                            3600 to "1 Hour",
+                            7200 to "2 Hours",
+                            10800 to "3 Hours",
+                            14400 to "4 Hours",
+                            18000 to "5 Hours"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            durations.forEach { (sec, label) ->
+                                FilterChip(
+                                    selected = wakeDurationSec == sec,
+                                    onClick = { wakeDurationSec = sec },
+                                    label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = LaserGreen,
+                                        selectedLabelColor = PureBlack
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
 
-                // 4. CUSTOM SIREN AUDIO PICKER
+                // COMMON: CUSTOM SIREN / BEEP AUDIO PICKER
                 item {
-                    Text("ALARM SIREN AUDIO SOURCE", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
+                    Text(
+                        text = if (isGymMode) "GYM ALARM BEEP / AUDIO SOURCE" else "ALARM SIREN AUDIO SOURCE",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = TextMuted
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
 
                     if (customAudioPath.isBlank()) {
@@ -1019,7 +1958,7 @@ fun AddOrEditProtocolDialog(
                         ) {
                             Icon(Icons.Default.Audiotrack, contentDescription = null, tint = LaserGreen)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("PICK CUSTOM SIREN (MP3/WAV)", color = LaserGreen, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Text("PICK CUSTOM AUDIO (MP3/WAV)", color = LaserGreen, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                         }
                     } else {
                         Row(
@@ -1047,9 +1986,15 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // 5. BRUTAL PENALTY GAUNTLET SETTINGS
+                // COMMON: BRUTAL PENALTY GAUNTLET SETTINGS
                 item {
-                    Text("ANTI-REBOOT PENALTY CONFIG", fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ThreatCrimson)
+                    Text(
+                        text = if (isGymMode) "WINDOW EXPIRY / REBOOT PENALTY CONFIG" else "ANTI-REBOOT PENALTY CONFIG",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ThreatCrimson
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text("PENALTY MATH ROUNDS (5-DIGIT 6-CHAIN)", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
@@ -1103,196 +2048,7 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // 6. Normal Math Rounds
-                item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Text("NORMAL MATH ROUNDS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = { if (rounds > 1) rounds-- },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.size(48.dp).border(1.dp, SubtleBorder, RoundedCornerShape(6.dp)),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("-", fontSize = 22.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
-                            }
-
-                            Text(
-                                text = String.format("%02d", rounds),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = LaserGreen,
-                                modifier = Modifier.padding(horizontal = 28.dp)
-                            )
-
-                            Button(
-                                onClick = { if (rounds < 50) rounds++ },
-                                colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.size(48.dp).border(1.dp, SubtleBorder, RoundedCornerShape(6.dp)),
-                                contentPadding = PaddingValues(0.dp)
-                            ) {
-                                Text("+", fontSize = 22.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                // 7. Difficulty
-                item {
-                    Text("MISSION DIFFICULTY (6-CHAIN)", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    MissionDifficulty.entries.forEach { diff ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { difficulty = diff }.padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = difficulty == diff,
-                                onClick = { difficulty = diff },
-                                colors = RadioButtonDefaults.colors(selectedColor = LaserGreen)
-                            )
-                            Text(diff.displayName, fontSize = 13.sp, color = TextPrimary)
-                        }
-                    }
-                }
-
-                // 8. Taper Interval & Durations
-                item {
-                    Text(
-                        text = "PHASE 1: TAPER CHECK INTERVAL",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (taperIntervalSec > 0) LaserGreen else TextMuted
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val taperIntervals = listOf(
-                        0 to "OFF",
-                        30 to "30s (Test)",
-                        60 to "1m (Test)",
-                        120 to "2m (Test)",
-                        300 to "5m (Prod)",
-                        600 to "10m"
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        taperIntervals.forEach { (sec, label) ->
-                            FilterChip(
-                                selected = taperIntervalSec == sec,
-                                onClick = { taperIntervalSec = sec },
-                                label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LaserGreen,
-                                    selectedLabelColor = PureBlack
-                                )
-                            )
-                        }
-                    }
-                }
-
-                if (taperIntervalSec > 0) {
-                    item {
-                        Text("PHASE 1: TAPER DURATION", fontFamily = FontFamily.Monospace, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = LaserGreen)
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val taperDurations = listOf(
-                            60 to "1m (Test)",
-                            120 to "2m (Test)",
-                            300 to "5m (Test)",
-                            900 to "15m",
-                            1800 to "30m (Prod)"
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            taperDurations.forEach { (sec, label) ->
-                                FilterChip(
-                                    selected = taperDurationSec == sec,
-                                    onClick = { taperDurationSec = sec },
-                                    label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = LaserGreen,
-                                        selectedLabelColor = PureBlack
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 9. Regular Checks & Total Duration
-                item {
-                    Text("REGULAR CHECK INTERVAL", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val intervals = listOf(
-                        30 to "30s (Test)",
-                        60 to "1m (Test)",
-                        120 to "2m (Test)",
-                        300 to "5m",
-                        600 to "10m",
-                        900 to "15m",
-                        1200 to "20m"
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        intervals.forEach { (sec, label) ->
-                            FilterChip(
-                                selected = wakeIntervalSec == sec,
-                                onClick = { wakeIntervalSec = sec },
-                                label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LaserGreen,
-                                    selectedLabelColor = PureBlack
-                                )
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    Text("TOTAL SURVEILLANCE DURATION", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    val durations = listOf(
-                        60 to "1m (Test)",
-                        120 to "2m (Test)",
-                        300 to "5m (Test)",
-                        3600 to "1 Hour",
-                        7200 to "2 Hours",
-                        10800 to "3 Hours",
-                        14400 to "4 Hours",
-                        18000 to "5 Hours"
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        durations.forEach { (sec, label) ->
-                            FilterChip(
-                                selected = wakeDurationSec == sec,
-                                onClick = { wakeDurationSec = sec },
-                                label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = LaserGreen,
-                                    selectedLabelColor = PureBlack
-                                )
-                            )
-                        }
-                    }
-                }
-
-                // 10. Master PIN
+                // COMMON: MASTER PIN
                 item {
                     Text(
                         if (alarmToEdit != null) "UPDATE MASTER PIN (OR LEAVE BLANK TO KEEP)" else "SET MASTER PIN (4-8 DIGITS)",
@@ -1336,42 +2092,74 @@ fun AddOrEditProtocolDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (selectedDays.isEmpty()) {
-                        errorMessage = "Please select at least 1 repeat day"
-                    } else if (alarmToEdit == null && masterPin.length < 4) {
-                        errorMessage = "PIN must be at least 4 digits"
-                    } else if (masterPin.isNotEmpty() && masterPin != confirmPin) {
-                        errorMessage = "PIN confirmation does not match"
-                    } else {
-                        val pinHash = if (masterPin.isNotEmpty()) {
-                            WakelockSecurity.hashPin(masterPin)
-                        } else {
-                            alarmToEdit?.masterPinHash ?: ""
-                        }
+                    val stayTotalSec = (gymStayHours * 3600) + (gymStayMinutes * 60)
+                    val windowTotalSec = (gymWindowHours * 3600) + (gymWindowMinutes * 60)
 
-                        val updatedAlarm = AlarmEntity(
-                            id = alarmToEdit?.id ?: 0L,
-                            hour = hour24,
-                            minute = minute,
-                            daysOfWeek = selectedDays.toList(),
-                            isEnabled = alarmToEdit?.isEnabled ?: true,
-                            ringtoneUri = customAudioPath,
-                            missionDifficulty = difficulty,
-                            roundsCount = rounds,
-                            timeoutSeconds = difficulty.defaultTimeoutSec,
-                            taperIntervalSeconds = taperIntervalSec,
-                            taperDurationSeconds = taperDurationSec,
-                            wakeUpIntervalSeconds = wakeIntervalSec,
-                            wakeUpTotalDurationSeconds = wakeDurationSec,
-                            masterPinHash = pinHash,
-                            qrPayload = qrPayload,
-                            qrChecksCount = qrChecksCount,
-                            penaltyRoundsCount = penaltyRounds,
-                            penaltyCooldownSeconds = penaltyCooldownSec,
-                            skipNextOnce = alarmToEdit?.skipNextOnce ?: false,
-                            pauseUntilTimestamp = alarmToEdit?.pauseUntilTimestamp ?: 0L
-                        )
-                        onSave(updatedAlarm)
+                    when {
+                        selectedDays.isEmpty() -> {
+                            errorMessage = "Please select at least 1 repeat day"
+                        }
+                        isGymMode && (gymLat == 0.0 && gymLng == 0.0) -> {
+                            errorMessage = "Please calibrate or paste your Gym Location"
+                        }
+                        isGymMode && hasHomeShield && (homeLat == 0.0 && homeLng == 0.0) -> {
+                            errorMessage = "Home Shield ON: Please calibrate your Home Location"
+                        }
+                        isGymMode && stayTotalSec < 60 -> {
+                            errorMessage = "Gym Stay Timer must be at least 1 minute"
+                        }
+                        isGymMode && windowTotalSec <= stayTotalSec -> {
+                            errorMessage = "Penalty Window must be longer than Gym Stay Timer"
+                        }
+                        alarmToEdit == null && masterPin.length < 4 -> {
+                            errorMessage = "PIN must be at least 4 digits"
+                        }
+                        masterPin.isNotEmpty() && masterPin != confirmPin -> {
+                            errorMessage = "PIN confirmation does not match"
+                        }
+                        else -> {
+                            val pinHash = if (masterPin.isNotEmpty()) {
+                                WakelockSecurity.hashPin(masterPin)
+                            } else {
+                                alarmToEdit?.masterPinHash ?: ""
+                            }
+
+                            val updatedAlarm = AlarmEntity(
+                                id = alarmToEdit?.id ?: 0L,
+                                hour = hour24,
+                                minute = minute,
+                                label = if (isGymMode) "GYM LOCATION PROTOCOL" else "ALARM PROTOCOL",
+                                daysOfWeek = selectedDays.toList(),
+                                isEnabled = alarmToEdit?.isEnabled ?: true,
+                                ringtoneUri = customAudioPath,
+                                missionDifficulty = difficulty,
+                                roundsCount = rounds,
+                                timeoutSeconds = difficulty.defaultTimeoutSec,
+                                taperIntervalSeconds = taperIntervalSec,
+                                taperDurationSeconds = taperDurationSec,
+                                wakeUpIntervalSeconds = wakeIntervalSec,
+                                wakeUpTotalDurationSeconds = wakeDurationSec,
+                                masterPinHash = pinHash,
+                                qrPayload = qrPayload,
+                                qrChecksCount = qrChecksCount,
+                                penaltyRoundsCount = penaltyRounds,
+                                penaltyCooldownSeconds = penaltyCooldownSec,
+                                skipNextOnce = alarmToEdit?.skipNextOnce ?: false,
+                                pauseUntilTimestamp = alarmToEdit?.pauseUntilTimestamp ?: 0L,
+                                isGymMode = isGymMode,
+                                gymLat = gymLat,
+                                gymLng = gymLng,
+                                gymRadiusMeters = gymRadiusMeters,
+                                homeLat = homeLat,
+                                homeLng = homeLng,
+                                hasHomeShield = hasHomeShield,
+                                homeExclusionMeters = homeExclusionMeters,
+                                gymAccuracyGateMeters = gymAccuracyGateMeters,
+                                gymStayTargetSeconds = stayTotalSec,
+                                gymWindowDurationSeconds = windowTotalSec
+                            )
+                            onSave(updatedAlarm)
+                        }
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = LaserGreen)
@@ -1398,6 +2186,427 @@ fun AddOrEditProtocolDialog(
                 showQrRegistrationScanner = false
             }
         )
+    }
+
+    if (showGymCalibrator) {
+        GpsCalibrationDialog(
+            title = "CALIBRATING GYM ANCHOR",
+            subtitle = "Stand inside your gym. Collecting 15s weighted GPS centroid for S-Tier precision.",
+            accentColor = LaserGreen,
+            referenceLat = if (hasHomeShield && (homeLat != 0.0 || homeLng != 0.0)) homeLat else null,
+            referenceLng = if (hasHomeShield && (homeLat != 0.0 || homeLng != 0.0)) homeLng else null,
+            referenceLabel = "DIST FROM HOME",
+            onDismiss = { showGymCalibrator = false },
+            onCalibrated = { lat, lng ->
+                gymLat = lat
+                gymLng = lng
+                showGymCalibrator = false
+                Toast.makeText(context, "GYM ANCHOR CALIBRATED ✓", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    if (showHomeCalibrator) {
+        GpsCalibrationDialog(
+            title = "CALIBRATING HOME SHIELD",
+            subtitle = "Stand inside your room at home. Prevents 120m close-gym GPS drift from counting at home.",
+            accentColor = WarningAmber,
+            referenceLat = if (gymLat != 0.0 || gymLng != 0.0) gymLat else null,
+            referenceLng = if (gymLat != 0.0 || gymLng != 0.0) gymLng else null,
+            referenceLabel = "DIST FROM GYM",
+            onDismiss = { showHomeCalibrator = false },
+            onCalibrated = { lat, lng ->
+                homeLat = lat
+                homeLng = lng
+                showHomeCalibrator = false
+                Toast.makeText(context, "HOME SHIELD CALIBRATED ✓", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+}
+
+@Composable
+private fun SmallStepButton(label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .background(PureBlack, RoundedCornerShape(4.dp))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(4.dp))
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            fontSize = 15.sp,
+            color = TextPrimary
+        )
+    }
+}
+
+@Composable
+private fun ExactHoursMinutesPicker(
+    title: String,
+    hours: Int,
+    minutes: Int,
+    maxHours: Int,
+    accentColor: androidx.compose.ui.graphics.Color,
+    quickPresets: List<Triple<Int, Int, String>>,
+    onHoursChange: (Int) -> Unit,
+    onMinutesChange: (Int) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ElevatedSurface, RoundedCornerShape(8.dp))
+            .border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = title,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = accentColor
+        )
+
+        // Exact Hours & Minutes Steppers
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // HOURS
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("HOURS", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = TextMuted)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmallStepButton("-") { if (hours > 0) onHoursChange(hours - 1) }
+                    Text(
+                        text = String.format("%02dh", hours),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = TextPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                    SmallStepButton("+") { if (hours < maxHours) onHoursChange(hours + 1) }
+                }
+            }
+
+            // MINUTES (Exact 1-min step + quick 5-min step)
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("MINUTES", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = TextMuted)
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SmallStepButton("-") {
+                        if (minutes > 0) onMinutesChange(minutes - 1) else onMinutesChange(59)
+                    }
+                    Text(
+                        text = String.format("%02dm", minutes),
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 17.sp,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 10.dp)
+                    )
+                    SmallStepButton("+") {
+                        if (minutes < 59) onMinutesChange(minutes + 1) else onMinutesChange(0)
+                    }
+                }
+            }
+        }
+
+        // Quick Presets Row
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            quickPresets.forEach { (presetH, presetM, label) ->
+                val selected = hours == presetH && minutes == presetM
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        onHoursChange(presetH)
+                        onMinutesChange(presetM)
+                    },
+                    label = { Text(label, fontSize = 10.sp, fontFamily = FontFamily.Monospace) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = accentColor,
+                        selectedLabelColor = PureBlack
+                    )
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+fun GpsCalibrationDialog(
+    title: String,
+    subtitle: String,
+    accentColor: androidx.compose.ui.graphics.Color,
+    referenceLat: Double? = null,
+    referenceLng: Double? = null,
+    referenceLabel: String = "",
+    onDismiss: () -> Unit,
+    onCalibrated: (Double, Double) -> Unit
+) {
+    val context = LocalContext.current
+    var hasFinePermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasFinePermission = result[Manifest.permission.ACCESS_FINE_LOCATION] == true
+    }
+
+    val collectedFixes = remember { mutableStateListOf<Location>() }
+    var elapsedSec by remember { mutableIntStateOf(0) }
+    var liveLat by remember { mutableDoubleStateOf(0.0) }
+    var liveLng by remember { mutableDoubleStateOf(0.0) }
+    var liveAccuracy by remember { mutableFloatStateOf(-1f) }
+    var gpsStatus by remember { mutableStateOf("SEARCHING SATELLITES...") }
+    var hasGpsFix by remember { mutableStateOf(false) }
+
+    fun computeWeightedCentroid(): Pair<Double, Double>? {
+        if (collectedFixes.isEmpty()) return null
+        var sumWeight = 0.0
+        var sumLat = 0.0
+        var sumLng = 0.0
+        for (loc in collectedFixes) {
+            val acc = max(loc.accuracy.toDouble(), 1.0)
+            val weight = 1.0 / (acc * acc)
+            sumWeight += weight
+            sumLat += loc.latitude * weight
+            sumLng += loc.longitude * weight
+        }
+        return if (sumWeight > 0.0) Pair(sumLat / sumWeight, sumLng / sumWeight) else null
+    }
+
+    LaunchedEffect(hasFinePermission) {
+        if (!hasFinePermission) {
+            permissionLauncher.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        } else {
+            while (elapsedSec < 15) {
+                delay(1000L)
+                elapsedSec++
+            }
+            val centroid = computeWeightedCentroid()
+            if (centroid != null) {
+                onCalibrated(centroid.first, centroid.second)
+            } else {
+                gpsStatus = "STILL WAITING FOR GPS LOCK... STEP NEAR WINDOW"
+            }
+        }
+    }
+
+    DisposableEffect(hasFinePermission) {
+        if (!hasFinePermission) {
+            onDispose { }
+        } else {
+            val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+
+            val gpsListener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    hasGpsFix = true
+                    liveLat = location.latitude
+                    liveLng = location.longitude
+                    liveAccuracy = location.accuracy
+                    if (location.accuracy <= 45f) {
+                        collectedFixes.add(location)
+                        gpsStatus = "GPS LOCKED (±${location.accuracy.toInt()}m) // SAMPLING"
+                    } else {
+                        gpsStatus = "WEAK GPS (±${location.accuracy.toInt()}m) // REFINING..."
+                    }
+                }
+
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {
+                    gpsStatus = "GPS IS OFF // ENABLE LOCATION"
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+
+            val netListener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    // Only fallback to network if GPS hasn't delivered any fix after 8 seconds
+                    if (!hasGpsFix && elapsedSec >= 8 && location.accuracy <= 40f) {
+                        liveLat = location.latitude
+                        liveLng = location.longitude
+                        liveAccuracy = location.accuracy
+                        collectedFixes.add(location)
+                        gpsStatus = "HYBRID LOCK (±${location.accuracy.toInt()}m)"
+                    }
+                }
+
+                override fun onProviderEnabled(provider: String) {}
+                override fun onProviderDisabled(provider: String) {}
+
+                @Deprecated("Deprecated in Java")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            }
+
+            try {
+                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper())
+                } else {
+                    gpsStatus = "GPS IS OFF // TURN ON DEVICE LOCATION"
+                }
+                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2000L, 0f, netListener, Looper.getMainLooper())
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                gpsStatus = "LOCATION ERROR"
+            }
+
+            onDispose {
+                try {
+                    lm.removeUpdates(gpsListener)
+                    lm.removeUpdates(netListener)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, accentColor, RoundedCornerShape(12.dp)),
+            colors = CardDefaults.cardColors(containerColor = DarkSurface),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = accentColor
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    color = TextSecondary,
+                    textAlign = TextAlign.Center
+                )
+
+                LinearProgressIndicator(
+                    progress = { (elapsedSec / 15f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(5.dp),
+                    color = accentColor,
+                    trackColor = SubtleBorder
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(PureBlack, RoundedCornerShape(8.dp))
+                        .border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+                        .padding(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = gpsStatus,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = if (collectedFixes.isNotEmpty()) LaserGreen else WarningAmber
+                        )
+                        Text(
+                            text = "TIME: ${elapsedSec}s / 15s  |  SAMPLES: ${collectedFixes.size}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (liveAccuracy >= 0f) "LIVE ACCURACY: ±${String.format(Locale.US, "%.1f", liveAccuracy)}m" else "LIVE ACCURACY: --",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = when {
+                                liveAccuracy in 0f..20f -> LaserGreen
+                                liveAccuracy in 20f..35f -> WarningAmber
+                                else -> TextMuted
+                            }
+                        )
+                        if (liveLat != 0.0 || liveLng != 0.0) {
+                            Text(
+                                text = String.format(Locale.US, "COORDS: %.6f, %.6f", liveLat, liveLng),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                color = TextSecondary
+                            )
+                            if (referenceLat != null && referenceLng != null) {
+                                val dist = computeMetersBetween(liveLat, liveLng, referenceLat, referenceLng)
+                                Text(
+                                    text = "$referenceLabel: ${dist.toInt()}m",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = accentColor
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("CANCEL", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextSecondary)
+                    }
+
+                    Button(
+                        onClick = {
+                            val centroid = computeWeightedCentroid()
+                            if (centroid != null) {
+                                onCalibrated(centroid.first, centroid.second)
+                            }
+                        },
+                        enabled = collectedFixes.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "LOCK NOW ✓",
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            color = PureBlack
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1465,7 +2674,6 @@ fun DeskQrRegistrationDialog(
                                         preview,
                                         analysis
                                     )
-                                    // Automatic torch activation disabled
                                 } catch (e: Exception) {
                                     e.printStackTrace()
                                 }
