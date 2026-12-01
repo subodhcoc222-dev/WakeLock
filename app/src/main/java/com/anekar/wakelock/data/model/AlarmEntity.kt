@@ -18,7 +18,7 @@ data class AlarmEntity(
     val hour: Int,
     val minute: Int,
     val label: String = "ALARM PROTOCOL",
-    val ringtoneUri: String = "", // Holds internal path to custom MP3/WAV or system ringtone
+    val ringtoneUri: String = "",
     val daysOfWeek: List<Int> = emptyList(),
     val isEnabled: Boolean = true,
     val missionDifficulty: MissionDifficulty = MissionDifficulty.TWO_DIGIT,
@@ -40,7 +40,7 @@ data class AlarmEntity(
 
     // Brutal Penalty Configuration
     val penaltyRoundsCount: Int = 100,
-    val penaltyCooldownSeconds: Long = 43200L, // 12 Hours default
+    val penaltyCooldownSeconds: Long = 43200L,
 
     // Active Surveillance & Anti-Tamper States
     val isSurveillanceActive: Boolean = false,
@@ -48,5 +48,18 @@ data class AlarmEntity(
     val surveillanceEndTime: Long = 0L,
     val nextCheckTimestamp: Long = 0L,
     val isPunishmentMode: Boolean = false,
-    val punishmentEndTime: Long = 0L
+    val punishmentEndTime: Long = 0L,
+
+    // GYM LOCATION PROTOCOL FIELDS
+    val isGymMode: Boolean = false,
+    val gymLat: Double = 0.0,
+    val gymLng: Double = 0.0,
+    val gymRadiusMeters: Int = 45,
+    val homeLat: Double = 0.0,
+    val homeLng: Double = 0.0,
+    val hasHomeShield: Boolean = false,
+    val homeExclusionMeters: Int = 35,
+    val gymAccuracyGateMeters: Int = 35,
+    val gymStayTargetSeconds: Int = 3600,
+    val gymWindowDurationSeconds: Int = 10800
 )
