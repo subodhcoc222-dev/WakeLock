@@ -106,7 +106,7 @@ class GymLocationService : Service() {
     private val networkFallbackListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val now = System.currentTimeMillis()
-            // Strict GPS-First Priority: Only accept Network fallback if GPS has been silent > 45s
+            // Strict GPS-First Priority: Only accept Network fallback if GPS has been silent for more than 45s
             if (now - lastGpsFixTimeMillis > GPS_FALLBACK_TIMEOUT_MS) {
                 processLocationFix(location, isGpsSource = false)
             }
@@ -130,7 +130,7 @@ class GymLocationService : Service() {
             "WAKELOCK::GymLocationServiceWakeLock"
         ).apply {
             setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L) // Up to 6-hour continuous tracking window
+            acquire(6 * 60 * 60 * 1000L)
         }
     }
 
@@ -156,7 +156,6 @@ class GymLocationService : Service() {
                 val existingGymId = prefs.getLong("gym_alarm_id", -1L)
 
                 if (alreadyActive && existingGymId == incomingId && tickerJob?.isActive == true) {
-                    // Duplicate trigger guard: keep current session intact
                     return START_STICKY
                 }
 
@@ -227,7 +226,7 @@ class GymLocationService : Service() {
             isCurrentlyInsideGym = false
             consecutiveInsideFixes = 0
             consecutiveOutsideFixes = 0
-            lastGpsFixTimeMillis = 0L
+            lastGpsFixTimeMillis = System.currentTimeMillis()
             lastValidFixTimeMillis = 0L
             lastDistanceToGym = -1f
             lastDistanceToHome = -1f
@@ -238,7 +237,6 @@ class GymLocationService : Service() {
             scheduleWindowExpiryHardwareAlarm(windowEndTimeMillis)
 
             withContext(Dispatchers.Main) {
-                // Start continuous alarm tone until GPS detects arrival at gym
                 audioHijackManager.startAlarmTone(alarm.ringtoneUri)
                 startLocationUpdates()
                 launchGymActivityScreen(targetAlarmId)
@@ -258,6 +256,7 @@ class GymLocationService : Service() {
         isCurrentlyInsideGym = false
         consecutiveInsideFixes = 0
         consecutiveOutsideFixes = 0
+        lastGpsFixTimeMillis = System.currentTimeMillis()
 
         startGymForeground(
             title = if (isAlarmRinging) "WAKELOCK // GYM ALARM ACTIVE" else "WAKELOCK // GYM TRACKING",
@@ -321,11 +320,14 @@ class GymLocationService : Service() {
             return
         }
 
+        // Prevent immediate Network tower override while GPS / Fake GPS delivers initial fix
+        lastGpsFixTimeMillis = System.currentTimeMillis()
+
         try {
             if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
-                    3000L, // Responsive 3s precision polling
+                    2000L, // Fast 2s precision polling
                     0f,
                     gpsLocationListener,
                     Looper.getMainLooper()
@@ -523,12 +525,10 @@ class GymLocationService : Service() {
                     consecutiveInsideFixes = 0
                     statusMessage = "GPS OFF // TURN ON LOCATION"
                 } else {
-                    // Re-register updates if GPS was toggled OFF and back ON
                     if (!isLocationRegistered) {
                         withContext(Dispatchers.Main) { startLocationUpdates() }
                     }
 
-                    // Indoor signal hold expiry (> 90s completely dead GPS pauses timer)
                     if (isCurrentlyInsideGym && lastValidFixTimeMillis > 0L && (now - lastValidFixTimeMillis > INDOOR_SIGNAL_HOLD_MS)) {
                         isCurrentlyInsideGym = false
                         consecutiveInsideFixes = 0
@@ -550,7 +550,6 @@ class GymLocationService : Service() {
 
                 persistLiveTelemetry()
 
-                // Update ongoing notification every 2 seconds to avoid OS rate-limiting
                 if (tickCounter % 2 == 0) {
                     withContext(Dispatchers.Main) {
                         updateLiveNotification()
@@ -571,7 +570,6 @@ class GymLocationService : Service() {
         audioHijackManager.stopAlarmTone()
         terminateGymSessionCleanly(showCompleteNotification = false)
 
-        // Hand off directly to existing 100-round Brutal Punishment Gauntlet
         val punishmentIntent = Intent(applicationContext, PunishmentGauntletService::class.java).apply {
             action = PunishmentGauntletService.ACTION_START_PUNISHMENT
             putExtra(PunishmentGauntletService.EXTRA_ALARM_ID, targetId)
