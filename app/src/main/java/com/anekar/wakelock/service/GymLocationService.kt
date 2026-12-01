@@ -46,7 +46,9 @@ class GymLocationService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickerJob: Job? = null
-    private var isLocationRegistered = false
+    private var isGpsListenerRegistered = false
+    private var isNetworkListenerRegistered = false
+    private var isGpsOffWarningShown = false
 
     // Active Protocol State
     private var alarmId: Long = -1L
@@ -83,6 +85,7 @@ class GymLocationService : Service() {
         const val EXTRA_ALARM_ID = "EXTRA_ALARM_ID"
 
         private const val WINDOW_EXPIRY_REQUEST_CODE = 9100
+        private const val NOTIFICATION_GPS_WARNING_ID = 1006
         private const val GPS_FALLBACK_TIMEOUT_MS = 45_000L
         private const val INDOOR_SIGNAL_HOLD_MS = 90_000L
         private const val HYSTERESIS_BUFFER_METERS = 15f
@@ -91,12 +94,19 @@ class GymLocationService : Service() {
     private val gpsLocationListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             lastGpsFixTimeMillis = System.currentTimeMillis()
+            if (isGpsOffWarningShown) {
+                clearGpsOffWarningNotification()
+            }
             processLocationFix(location, isGpsSource = true)
         }
 
-        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderEnabled(provider: String) {
+            clearGpsOffWarningNotification()
+            registerLocationProvidersIfNeeded()
+        }
+
         override fun onProviderDisabled(provider: String) {
-            handleGpsDisabled()
+            handleGpsDisabledOnMain()
         }
 
         @Deprecated("Deprecated in Java")
@@ -106,7 +116,7 @@ class GymLocationService : Service() {
     private val networkFallbackListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val now = System.currentTimeMillis()
-            // Strict GPS-First Priority: Only accept Network fallback if GPS has been silent for more than 45s
+            // Strict GPS-First Priority: Only accept Network fallback if GPS has been silent > 45s
             if (now - lastGpsFixTimeMillis > GPS_FALLBACK_TIMEOUT_MS) {
                 processLocationFix(location, isGpsSource = false)
             }
@@ -238,7 +248,7 @@ class GymLocationService : Service() {
 
             withContext(Dispatchers.Main) {
                 audioHijackManager.startAlarmTone(alarm.ringtoneUri)
-                startLocationUpdates()
+                registerLocationProvidersIfNeeded()
                 launchGymActivityScreen(targetAlarmId)
                 startSessionTicker()
             }
@@ -252,7 +262,7 @@ class GymLocationService : Service() {
         targetStaySeconds = prefs.getInt("gym_target_seconds", 3600)
         windowEndTimeMillis = prefs.getLong("gym_window_end_time", 0L)
         hasArrivedAtGym = prefs.getBoolean("gym_has_ever_arrived", false)
-        isAlarmRinging = prefs.getBoolean("is_gym_alarm_ringing", !hasArrivedAtGym)
+        isAlarmRinging = prefs.getBoolean("is_gym_alarm_ringing", true)
         isCurrentlyInsideGym = false
         consecutiveInsideFixes = 0
         consecutiveOutsideFixes = 0
@@ -299,16 +309,14 @@ class GymLocationService : Service() {
                 if (isAlarmRinging) {
                     audioHijackManager.startAlarmTone(alarm.ringtoneUri)
                 }
-                startLocationUpdates()
+                registerLocationProvidersIfNeeded()
                 startSessionTicker()
             }
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun startLocationUpdates() {
-        if (isLocationRegistered) return
-
+    private fun registerLocationProvidersIfNeeded() {
         val hasFine = ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION
@@ -320,23 +328,36 @@ class GymLocationService : Service() {
             return
         }
 
-        // Prevent immediate Network tower override while GPS / Fake GPS delivers initial fix
-        lastGpsFixTimeMillis = System.currentTimeMillis()
-
         try {
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    2000L, // Fast 2s precision polling
-                    0f,
-                    gpsLocationListener,
-                    Looper.getMainLooper()
-                )
+            val gpsEnabled = locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            if (gpsEnabled) {
+                if (!isGpsListenerRegistered) {
+                    lastGpsFixTimeMillis = System.currentTimeMillis()
+                    locationManager.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        2000L, // Fast 2s precision polling
+                        0f,
+                        gpsLocationListener,
+                        Looper.getMainLooper()
+                    )
+                    isGpsListenerRegistered = true
+
+                    // Use last known GPS fix ONLY if very fresh (< 15 seconds old)
+                    val recentGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    if (recentGps != null && (System.currentTimeMillis() - recentGps.time) < 15_000L) {
+                        lastGpsFixTimeMillis = System.currentTimeMillis()
+                        processLocationFix(recentGps, isGpsSource = true)
+                    }
+                }
+                if (isGpsOffWarningShown) {
+                    clearGpsOffWarningNotification()
+                }
             } else {
-                handleGpsDisabled()
+                handleGpsDisabledOnMain()
             }
 
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+            val netEnabled = locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            if (netEnabled && !isNetworkListenerRegistered) {
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
                     10000L,
@@ -344,16 +365,8 @@ class GymLocationService : Service() {
                     networkFallbackListener,
                     Looper.getMainLooper()
                 )
+                isNetworkListenerRegistered = true
             }
-
-            // Use last known GPS fix ONLY if very fresh (< 15 seconds old)
-            val recentGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-            if (recentGps != null && (System.currentTimeMillis() - recentGps.time) < 15_000L) {
-                lastGpsFixTimeMillis = System.currentTimeMillis()
-                processLocationFix(recentGps, isGpsSource = true)
-            }
-
-            isLocationRegistered = true
         } catch (e: Exception) {
             e.printStackTrace()
             statusMessage = "GPS INIT ERROR"
@@ -362,22 +375,88 @@ class GymLocationService : Service() {
     }
 
     private fun stopLocationUpdates() {
-        if (!isLocationRegistered) return
         try {
-            locationManager.removeUpdates(gpsLocationListener)
-            locationManager.removeUpdates(networkFallbackListener)
+            if (isGpsListenerRegistered) {
+                locationManager.removeUpdates(gpsLocationListener)
+                isGpsListenerRegistered = false
+            }
+            if (isNetworkListenerRegistered) {
+                locationManager.removeUpdates(networkFallbackListener)
+                isNetworkListenerRegistered = false
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        isLocationRegistered = false
     }
 
-    private fun handleGpsDisabled() {
+    private fun startAlarmForPausedStateOnMain(reasonMessage: String) {
         isCurrentlyInsideGym = false
         consecutiveInsideFixes = 0
-        statusMessage = "GPS OFF // TURN ON LOCATION"
+        statusMessage = reasonMessage
+
+        if (!isAlarmRinging) {
+            isAlarmRinging = true
+            audioHijackManager.startAlarmTone(activeAlarm?.ringtoneUri ?: "")
+        }
+
         persistLiveTelemetry()
         updateLiveNotification()
+    }
+
+    private fun handleGpsDisabledOnMain() {
+        startAlarmForPausedStateOnMain("GPS OFF // TURN ON FROM TOP PANEL")
+        showGpsOffWarningNotification()
+    }
+
+    private fun showGpsOffWarningNotification() {
+        if (isGpsOffWarningShown) return
+        isGpsOffWarningShown = true
+
+        // Opens Gym HUD directly (never opens Android Settings, compatible with AppBlock)
+        val openHudIntent = Intent(this, AlarmTriggerActivity::class.java).apply {
+            putExtra("ALARM_ID", alarmId)
+            putExtra("IS_GYM_MODE", true)
+            putExtra("IS_WAKEUP_CHECK", false)
+            putExtra("IS_PUNISHMENT", false)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+        }
+        val tapPendingIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_GPS_WARNING_ID,
+            openHudIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val warningNotif = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_GYM_ALERT_ID)
+            .setSmallIcon(R.drawable.ic_lock_alarm)
+            .setContentTitle("⚠ LOCATION / GPS BAND HAI!")
+            .setContentText("Quick Panel se Location ON karein — nahi to 100-round penalty lagegi!")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Phone ka GPS/Location OFF hai. Timer pause ho gaya hai aur alarm baj raha hai. Upar Notification Panel se turant Location ON karein, warna window khatam hone par 100-round penalty lag jayegi!"
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setContentIntent(tapPendingIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .build()
+
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_GPS_WARNING_ID, warningNotif)
+    }
+
+    private fun clearGpsOffWarningNotification() {
+        if (!isGpsOffWarningShown) return
+        isGpsOffWarningShown = false
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(NOTIFICATION_GPS_WARNING_ID)
     }
 
     private fun processLocationFix(location: Location, isGpsSource: Boolean) {
@@ -451,20 +530,25 @@ class GymLocationService : Service() {
 
             val immediateExitBecauseHome = hasHomeShield && !isOutsideHome
             if (isCurrentlyInsideGym && (immediateExitBecauseHome || consecutiveOutsideFixes >= 2)) {
-                isCurrentlyInsideGym = false
-                statusMessage = if (immediateExitBecauseHome) {
-                    "AT HOME ZONE // TIMER PAUSED"
+                val pauseMsg = if (immediateExitBecauseHome) {
+                    "AT HOME ZONE // PAUSED - ALARM RINGING"
                 } else {
-                    "OUTSIDE GYM (${formatDistance(distToGym)}) // PAUSED"
+                    "LEFT GYM (${formatDistance(distToGym)}) // ALARM RINGING"
                 }
-                updateLiveNotification()
+                startAlarmForPausedStateOnMain(pauseMsg)
+                return
             } else if (!isCurrentlyInsideGym) {
+                // Ensure alarm stays ringing whenever user is outside gym before quota completes
+                if (!isAlarmRinging) {
+                    isAlarmRinging = true
+                    audioHijackManager.startAlarmTone(activeAlarm?.ringtoneUri ?: "")
+                }
                 statusMessage = if (hasHomeShield && !isOutsideHome) {
                     "AT HOME // GO TO GYM (${formatDistance(distToGym)})"
                 } else if (!hasArrivedAtGym) {
                     "DISTANCE TO GYM: ${formatDistance(distToGym)}"
                 } else {
-                    "OUTSIDE GYM (${formatDistance(distToGym)}) // PAUSED"
+                    "OUTSIDE GYM (${formatDistance(distToGym)}) // ALARM RINGING"
                 }
             }
         }
@@ -474,6 +558,7 @@ class GymLocationService : Service() {
 
     private fun onEnteredGymZone() {
         val wasFirstArrival = !hasArrivedAtGym
+        val wasRinging = isAlarmRinging
         hasArrivedAtGym = true
         statusMessage = "INSIDE GYM ✓ // TIMER RUNNING"
 
@@ -482,8 +567,11 @@ class GymLocationService : Service() {
             audioHijackManager.stopAlarmTone()
         }
 
-        if (wasFirstArrival) {
+        if (wasFirstArrival || wasRinging) {
             audioHijackManager.playDoubleBeep()
+        }
+
+        if (wasFirstArrival) {
             postArrivalConfirmationAlert()
         }
 
@@ -513,7 +601,7 @@ class GymLocationService : Service() {
                     break
                 }
 
-                // 2. Check if User Manually Disabled GPS Provider
+                // 2. Ping & Verify GPS Provider Status Every 1 Second
                 val gpsEnabled = try {
                     locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
                 } catch (e: Exception) {
@@ -521,18 +609,23 @@ class GymLocationService : Service() {
                 }
 
                 if (!gpsEnabled) {
-                    isCurrentlyInsideGym = false
-                    consecutiveInsideFixes = 0
-                    statusMessage = "GPS OFF // TURN ON LOCATION"
+                    withContext(Dispatchers.Main) {
+                        handleGpsDisabledOnMain()
+                    }
                 } else {
-                    if (!isLocationRegistered) {
-                        withContext(Dispatchers.Main) { startLocationUpdates() }
+                    // GPS is ON: clear warning & make sure GPS listener is registered (handles GPS toggled ON from Quick Panel)
+                    if (isGpsOffWarningShown || !isGpsListenerRegistered) {
+                        withContext(Dispatchers.Main) {
+                            clearGpsOffWarningNotification()
+                            registerLocationProvidersIfNeeded()
+                        }
                     }
 
+                    // Indoor GPS signal hold expiry (> 90s completely dead GPS pauses timer & restarts alarm)
                     if (isCurrentlyInsideGym && lastValidFixTimeMillis > 0L && (now - lastValidFixTimeMillis > INDOOR_SIGNAL_HOLD_MS)) {
-                        isCurrentlyInsideGym = false
-                        consecutiveInsideFixes = 0
-                        statusMessage = "GPS SIGNAL LOST // TIMER PAUSED"
+                        withContext(Dispatchers.Main) {
+                            startAlarmForPausedStateOnMain("GPS SIGNAL LOST // MOVE NEAR WINDOW")
+                        }
                     }
                 }
 
@@ -582,6 +675,7 @@ class GymLocationService : Service() {
         tickerJob = null
         stopLocationUpdates()
         cancelWindowExpiryHardwareAlarm()
+        clearGpsOffWarningNotification()
         audioHijackManager.stopAlarmTone()
 
         isAlarmRinging = false
@@ -601,6 +695,7 @@ class GymLocationService : Service() {
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NotificationHelper.NOTIFICATION_GYM_ID)
+        nm.cancel(NOTIFICATION_GPS_WARNING_ID)
 
         if (showCompleteNotification) {
             val completeNotif = NotificationCompat.Builder(this, NotificationHelper.CHANNEL_GYM_ALERT_ID)
@@ -788,6 +883,10 @@ class GymLocationService : Service() {
         val windowText = "Window left: ${formatDurationShort(remainingWindowSec)}"
 
         val (title, body) = when {
+            isAlarmRinging && accumulatedSeconds > 0 -> Pair(
+                "GYM PAUSED // ALARM RINGING ($progressText)",
+                "$statusMessage • $windowText"
+            )
             isAlarmRinging -> Pair(
                 "GYM ALARM RINGING // GO TO GYM",
                 "$statusMessage • $windowText"
@@ -834,6 +933,7 @@ class GymLocationService : Service() {
     override fun onDestroy() {
         tickerJob?.cancel()
         stopLocationUpdates()
+        clearGpsOffWarningNotification()
         audioHijackManager.stopAlarmTone()
         serviceScope.cancel()
         if (wakeLock?.isHeld == true) {
