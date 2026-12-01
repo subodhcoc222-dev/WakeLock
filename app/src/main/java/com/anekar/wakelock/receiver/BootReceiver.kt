@@ -3,6 +3,7 @@ package com.anekar.wakelock.receiver
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.service.PunishmentGauntletService
@@ -19,6 +20,15 @@ class BootReceiver : BroadcastReceiver() {
             receivedAction == "com.htc.intent.action.QUICKBOOT_POWERON" ||
             receivedAction == Intent.ACTION_REBOOT
         ) {
+            val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "WAKELOCK::BootReceiverWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                acquire(30 * 1000L)
+            }
+
             val pendingResult = goAsync()
 
             CoroutineScope(Dispatchers.IO).launch {
@@ -26,23 +36,34 @@ class BootReceiver : BroadcastReceiver() {
                     val prefs = context.getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE)
                     val isAlarmActive = prefs.getBoolean("is_alarm_active", false)
                     val isSurveillanceActive = prefs.getBoolean("is_surveillance_active", false)
+                    val isGymActive = prefs.getBoolean("is_gym_active", false)
                     val isPunishmentActive = prefs.getBoolean("is_punishment_active", false)
                     val activeAlarmId = prefs.getLong("active_alarm_id", -1L)
+                    val gymAlarmId = prefs.getLong("gym_alarm_id", -1L)
 
                     val db = WakelockDatabase.getDatabase(context)
                     val dbSurveillance = db.alarmDao().getActiveSurveillanceAlarm()
                     val dbPunishment = db.alarmDao().getActivePunishmentAlarm()
 
-                    // अगर फोन अलार्म बजते वक्त, वेकअप-चेक के दौरान या पेनल्टी के दौरान रीस्टार्ट हुआ -> TAMPER DETECTED!
-                    val isTamperDetected = isAlarmActive || isSurveillanceActive || isPunishmentActive ||
-                            dbSurveillance != null || dbPunishment != null
+                    // Tamper detected if rebooted during alarm, wake-up checks, active gym window, or punishment
+                    val isTamperDetected = isAlarmActive || isSurveillanceActive || isGymActive ||
+                            isPunishmentActive || dbSurveillance != null || dbPunishment != null
 
                     if (isTamperDetected) {
                         val targetId = when {
+                            isGymActive && gymAlarmId != -1L -> gymAlarmId
                             activeAlarmId != -1L -> activeAlarmId
                             dbSurveillance != null -> dbSurveillance.id
                             dbPunishment != null -> dbPunishment.id
                             else -> db.alarmDao().getAllAlarms().firstOrNull()?.id ?: -1L
+                        }
+
+                        if (isGymActive) {
+                            prefs.edit()
+                                .putBoolean("is_gym_active", false)
+                                .putBoolean("is_gym_alarm_ringing", false)
+                                .putBoolean("is_currently_inside_gym", false)
+                                .apply()
                         }
 
                         val punishmentIntent = Intent(context, PunishmentGauntletService::class.java).apply {
@@ -51,7 +72,7 @@ class BootReceiver : BroadcastReceiver() {
                         }
                         ContextCompat.startForegroundService(context, punishmentIntent)
                     } else {
-                        // सामान्य रीबूट: सभी सक्रिय अलार्म्स को दोबारा री-शेड्यूल करें
+                        // Normal reboot: Re-schedule all enabled protocols (Morning + Gym)
                         val alarms = db.alarmDao().getAllAlarms()
                         alarms.filter { it.isEnabled }.forEach { alarm ->
                             AlarmScheduler.scheduleAlarm(context, alarm)
@@ -60,6 +81,9 @@ class BootReceiver : BroadcastReceiver() {
                 } catch (e: Exception) {
                     e.printStackTrace()
                 } finally {
+                    if (wakeLock.isHeld) {
+                        wakeLock.release()
+                    }
                     pendingResult.finish()
                 }
             }
