@@ -190,7 +190,32 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             letterSpacing = 1.2.sp
         )
 
-        // 1. Overlay Card
+        // 1. Exact Alarm Card (Critical for Android 12+ / Samsung 365-Day Scheduling)
+        AnimatedVisibility(visible = !state.hasExactAlarm, exit = fadeOut() + shrinkVertically()) {
+            AuditCard(
+                title = "EXACT ALARM PERMISSION [CRITICAL]",
+                description = "Iske bina Morning ya Gym alarm tay time par bilkul nahi bajega. Ise hamesha ON rakhein.",
+                actionText = "ALLOW EXACT ALARMS"
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    try {
+                        val intent = Intent(
+                            Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        val fallback = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        context.startActivity(fallback)
+                    }
+                }
+            }
+        }
+
+        // 2. Overlay Card
         AnimatedVisibility(visible = !state.hasOverlay, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "OVERLAY PERMISSION",
@@ -207,7 +232,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 2. OEM Special Clearance Card
+        // 3. OEM Special Clearance Card
         if (state.detectedOem != OemBrand.GENERIC && state.detectedOem != OemBrand.SAMSUNG) {
             AnimatedVisibility(visible = !state.isOemClearanceAcknowledged, exit = fadeOut() + shrinkVertically()) {
                 val (oemTitle, oemDesc) = when (state.detectedOem) {
@@ -285,7 +310,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 3. Battery Whitelist Card
+        // 4. Battery Whitelist Card
         AnimatedVisibility(visible = !state.hasBatteryOpt, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "BATTERY RESTRICTION REMOVAL",
@@ -301,7 +326,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 4. Device Admin Card
+        // 5. Device Admin Card
         AnimatedVisibility(visible = !state.hasDeviceAdmin, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "ANTI-UNINSTALL GUARD",
@@ -320,7 +345,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 5. Accessibility Service Card
+        // 6. Accessibility Service Card
         AnimatedVisibility(visible = !state.hasAccessibility, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "ACCESSIBILITY (ANTI-FORCE STOP)",
@@ -332,7 +357,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 6. Camera Hardware Card
+        // 7. Camera Hardware Card
         AnimatedVisibility(visible = !state.hasCamera, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "CAMERA (DESK QR SCANNER)",
@@ -343,7 +368,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 7. GPS Precise Location Card (Step 1)
+        // 8. GPS Precise Location Card (Step 1)
         AnimatedVisibility(visible = !state.hasFineLocation, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "PRECISE GPS LOCATION (GYM MODE)",
@@ -359,7 +384,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 8. Background Location Card (Step 2 - Allow All The Time)
+        // 9. Background Location Card (Step 2 - Allow All The Time)
         AnimatedVisibility(
             visible = state.hasFineLocation && !state.hasBackgroundLocation,
             exit = fadeOut() + shrinkVertically()
@@ -375,7 +400,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 9. Notification Card
+        // 10. Notification Card
         AnimatedVisibility(visible = !state.hasNotification, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "NOTIFICATION PERMISSION",
@@ -389,7 +414,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 10. OEM Auto-Start Card
+        // 11. OEM Auto-Start Card
         AnimatedVisibility(visible = !state.isAutoStartAcknowledged, exit = fadeOut() + shrinkVertically()) {
             Card(
                 modifier = Modifier
