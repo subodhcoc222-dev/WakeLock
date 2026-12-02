@@ -11,7 +11,11 @@ import java.util.Calendar
 
 object AlarmScheduler {
 
-    fun scheduleAlarm(context: Context, alarm: AlarmEntity) {
+    fun scheduleAlarm(
+        context: Context,
+        alarm: AlarmEntity,
+        minDelayMillis: Long = 1_000L
+    ) {
         if (!alarm.isEnabled) {
             cancelAlarm(context, alarm.id)
             return
@@ -26,7 +30,7 @@ object AlarmScheduler {
             }
         }
 
-        val triggerTime = calculateNextTriggerTime(alarm)
+        val triggerTime = calculateNextTriggerTime(alarm, minDelayMillis)
 
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             putExtra("ALARM_ID", alarm.id)
@@ -65,7 +69,7 @@ object AlarmScheduler {
         alarmManager.cancel(pendingIntent)
     }
 
-    private fun calculateNextTriggerTime(alarm: AlarmEntity): Long {
+    private fun calculateNextTriggerTime(alarm: AlarmEntity, minDelayMillis: Long): Long {
         val calendar = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, alarm.hour)
             set(Calendar.MINUTE, alarm.minute)
@@ -73,19 +77,22 @@ object AlarmScheduler {
             set(Calendar.MILLISECOND, 0)
         }
 
-        val now = System.currentTimeMillis()
+        val earliestAllowed = System.currentTimeMillis() + minDelayMillis.coerceAtLeast(1_000L)
+        val validDays = alarm.daysOfWeek.filter { it in Calendar.SUNDAY..Calendar.SATURDAY }
 
-        if (alarm.daysOfWeek.isEmpty()) {
-            // One-time or everyday alarm
-            if (calendar.timeInMillis <= now) {
+        if (validDays.isEmpty()) {
+            // Everyday alarm
+            while (calendar.timeInMillis <= earliestAllowed) {
                 calendar.add(Calendar.DAY_OF_YEAR, 1)
             }
             return calendar.timeInMillis
         }
 
-        // Repeating on specific days of week (1 = Sunday, 2 = Monday ... 7 = Saturday)
-        while (calendar.timeInMillis <= now || !alarm.daysOfWeek.contains(calendar.get(Calendar.DAY_OF_WEEK))) {
+        // Repeating on specific Android Calendar.DAY_OF_WEEK (1 = Sunday, 2 = Monday ... 7 = Saturday)
+        var guard = 0
+        while ((calendar.timeInMillis <= earliestAllowed || !validDays.contains(calendar.get(Calendar.DAY_OF_WEEK))) && guard < 14) {
             calendar.add(Calendar.DAY_OF_YEAR, 1)
+            guard++
         }
 
         return calendar.timeInMillis
