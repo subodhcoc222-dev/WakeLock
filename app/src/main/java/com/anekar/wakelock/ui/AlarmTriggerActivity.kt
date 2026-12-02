@@ -7,6 +7,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.view.WindowManager
@@ -63,6 +65,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 fun formatCooldownTime(millis: Long): String {
     if (millis <= 0L) return "00h 00m 00s"
@@ -314,7 +317,9 @@ class AlarmTriggerActivity : ComponentActivity() {
                 statusText = prefs.getString("gym_status_message", "ACQUIRING GPS...") ?: "ACQUIRING GPS..."
                 liveWindowRemainingMillis = (windowEndTime - System.currentTimeMillis()).coerceAtLeast(0L)
 
-                if (!isGymActive && !isPunishment) {
+                // Race-condition safe: Never finish() if 100-round Punishment Gauntlet is taking over
+                val punishmentNow = prefs.getBoolean("is_punishment_active", false)
+                if (!isGymActive && !isPunishment && !punishmentNow) {
                     finish()
                     break
                 }
@@ -689,18 +694,27 @@ class AlarmTriggerActivity : ComponentActivity() {
     ) {
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         var mismatchWarning by remember { mutableStateOf<String?>(null) }
+        val hasMatchedOnce = remember { AtomicBoolean(false) }
+        var lastMismatchTime by remember { mutableLongStateOf(0L) }
 
         CameraQrScannerView(
             headerTitle = "DESK ANCHOR SCANNER",
             subTitle = "SCAN REGISTERED DESK QR TO UNLOCK MATH MISSION",
             mismatchWarning = mismatchWarning,
             onScanned = { scannedData ->
+                if (hasMatchedOnce.get()) return@CameraQrScannerView
                 if (scannedData.trim() == expectedPayload.trim()) {
-                    vibrateSuccess(vibrator)
-                    onVerified()
+                    if (hasMatchedOnce.compareAndSet(false, true)) {
+                        vibrateSuccess(vibrator)
+                        onVerified()
+                    }
                 } else {
-                    vibrateError(vibrator)
-                    mismatchWarning = "TARGET MISMATCH // SCAN REGISTERED DESK QR"
+                    val now = System.currentTimeMillis()
+                    if (now - lastMismatchTime > 1200L) {
+                        lastMismatchTime = now
+                        vibrateError(vibrator)
+                        mismatchWarning = "TARGET MISMATCH // SCAN REGISTERED DESK QR"
+                    }
                 }
             }
         )
@@ -717,13 +731,18 @@ class AlarmTriggerActivity : ComponentActivity() {
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         var checkTimeLeft by remember { mutableIntStateOf(45) }
         var mismatchWarning by remember { mutableStateOf<String?>(null) }
+        val hasCompletedCheck = remember(currentCheck) { AtomicBoolean(false) }
+        var lastMismatchTime by remember { mutableLongStateOf(0L) }
 
-        LaunchedEffect(Unit) {
+        LaunchedEffect(currentCheck) {
+            checkTimeLeft = 45
             while (checkTimeLeft > 0) {
                 delay(1000L)
                 checkTimeLeft--
             }
-            onTimeout()
+            if (hasCompletedCheck.compareAndSet(false, true)) {
+                onTimeout()
+            }
         }
 
         CameraQrScannerView(
@@ -732,12 +751,19 @@ class AlarmTriggerActivity : ComponentActivity() {
             timeLeftRatio = checkTimeLeft / 45f,
             mismatchWarning = mismatchWarning,
             onScanned = { scannedData ->
+                if (hasCompletedCheck.get()) return@CameraQrScannerView
                 if (scannedData.trim() == expectedPayload.trim()) {
-                    vibrateSuccess(vibrator)
-                    onVerified()
+                    if (hasCompletedCheck.compareAndSet(false, true)) {
+                        vibrateSuccess(vibrator)
+                        onVerified()
+                    }
                 } else {
-                    vibrateError(vibrator)
-                    mismatchWarning = "TARGET MISMATCH // SCAN REGISTERED DESK QR"
+                    val now = System.currentTimeMillis()
+                    if (now - lastMismatchTime > 1200L) {
+                        lastMismatchTime = now
+                        vibrateError(vibrator)
+                        mismatchWarning = "TARGET MISMATCH // SCAN REGISTERED DESK QR"
+                    }
                 }
             }
         )
@@ -753,6 +779,16 @@ class AlarmTriggerActivity : ComponentActivity() {
     ) {
         val context = LocalContext.current
         val lifecycleOwner = LocalLifecycleOwner.current
+        val latestOnScanned by rememberUpdatedState(onScanned)
+        val mainHandler = remember { Handler(Looper.getMainLooper()) }
+        val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+
+        DisposableEffect(Unit) {
+            onDispose {
+                cameraExecutor.shutdown()
+            }
+        }
+
         var hasCameraPermission by remember {
             mutableStateOf(
                 ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
@@ -796,8 +832,12 @@ class AlarmTriggerActivity : ComponentActivity() {
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
 
-                            analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                                processImageProxyInternal(scanner, imageProxy, onScanned)
+                            analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                processImageProxyInternal(scanner, imageProxy) { raw ->
+                                    mainHandler.post {
+                                        latestOnScanned(raw)
+                                    }
+                                }
                             }
 
                             try {
@@ -937,13 +977,17 @@ class AlarmTriggerActivity : ComponentActivity() {
     private fun WakeUpCheckScreen(currentCheck: Int, totalChecks: Int, onTimeout: () -> Unit) {
         val remainingChecks = (totalChecks - currentCheck).coerceAtLeast(0)
         var checkTimeLeft by remember { mutableIntStateOf(30) }
+        val hasCompletedCheck = remember(currentCheck) { AtomicBoolean(false) }
 
-        LaunchedEffect(Unit) {
+        LaunchedEffect(currentCheck) {
+            checkTimeLeft = 30
             while (checkTimeLeft > 0) {
                 delay(1000L)
                 checkTimeLeft--
             }
-            onTimeout()
+            if (hasCompletedCheck.compareAndSet(false, true)) {
+                onTimeout()
+            }
         }
 
         val infiniteTransition = rememberInfiniteTransition(label = "pulse")
@@ -1009,7 +1053,11 @@ class AlarmTriggerActivity : ComponentActivity() {
                 Spacer(modifier = Modifier.height(50.dp))
 
                 Button(
-                    onClick = { confirmAwakeSuccess() },
+                    onClick = {
+                        if (hasCompletedCheck.compareAndSet(false, true)) {
+                            confirmAwakeSuccess()
+                        }
+                    },
                     modifier = Modifier.size(220.dp).scale(scale),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = LaserGreen)
@@ -1047,6 +1095,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         var userInput by remember { mutableStateOf("") }
         var feedbackMessage by remember { mutableStateOf<String?>(null) }
         var isAnswerCorrect by remember { mutableStateOf(false) }
+        var isAdvancingRound by remember { mutableStateOf(false) }
         var showPinDialog by remember { mutableStateOf(false) }
 
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
@@ -1108,6 +1157,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 currentRound = 1
                 prefs.edit().putInt("punishment_current_round", 1).apply()
                 userInput = ""
+                isAdvancingRound = false
                 problem = MathMissionGenerator.generateProblem(difficulty)
                 activityWatchdogKey++
             } else {
@@ -1121,6 +1171,8 @@ class AlarmTriggerActivity : ComponentActivity() {
         }
 
         fun onUserActivityInput(digit: String? = null, isBackspace: Boolean = false) {
+            if (isAdvancingRound) return
+
             val muteGauntlet = Intent(this@AlarmTriggerActivity, PunishmentGauntletService::class.java).apply {
                 action = PunishmentGauntletService.ACTION_MUTE_SIREN
             }
@@ -1285,8 +1337,10 @@ class AlarmTriggerActivity : ComponentActivity() {
                     onDigit = { digit -> onUserActivityInput(digit = digit) },
                     onBackspace = { onUserActivityInput(isBackspace = true) },
                     onSubmit = {
+                        if (isAdvancingRound) return@NumericKeypad
                         val isCorrect = MathMissionGenerator.validateAnswer(userInput, problem.correctSum)
                         if (isCorrect) {
+                            isAdvancingRound = true
                             feedbackMessage = "CORRECT ANSWER ✓"
                             isAnswerCorrect = true
                             if (isAlarmCurrentlyBlasting) {
@@ -1307,6 +1361,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                                     problem = MathMissionGenerator.generateProblem(difficulty)
                                     userInput = ""
                                     feedbackMessage = null
+                                    isAdvancingRound = false
                                     activityWatchdogKey++
                                 } else {
                                     onGauntletCompleted(alarm)
@@ -1349,7 +1404,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                             .putBoolean("is_lockdown_active", false)
                             .putBoolean("is_punishment_active", false)
                             .putInt("failed_check_index", 0)
-                            .apply()
+                            .commit()
 
                         if (isPunishment) {
                             val serviceIntent = Intent(this@AlarmTriggerActivity, PunishmentGauntletService::class.java).apply {
@@ -1374,7 +1429,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         prefs.edit()
             .putBoolean("is_lockdown_active", false)
             .putInt("failed_check_index", 0)
-            .apply()
+            .commit()
         failedCheckIndex = 0
 
         if (isPunishment) {
