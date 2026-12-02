@@ -87,8 +87,9 @@ class GymLocationService : Service() {
         private const val WINDOW_EXPIRY_REQUEST_CODE = 9100
         private const val NOTIFICATION_GPS_WARNING_ID = 1006
         private const val GPS_FALLBACK_TIMEOUT_MS = 45_000L
-        private const val INDOOR_SIGNAL_HOLD_MS = 90_000L
+        private const val ROOF_HOLD_DISPLAY_DELAY_MS = 25_000L
         private const val HYSTERESIS_BUFFER_METERS = 15f
+        private const val NETWORK_FAR_EXIT_MARGIN_METERS = 150f
     }
 
     private val gpsLocationListener = object : LocationListener {
@@ -116,7 +117,7 @@ class GymLocationService : Service() {
     private val networkFallbackListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
             val now = System.currentTimeMillis()
-            // Strict GPS-First Priority: Only accept Network fallback if GPS has been silent > 45s
+            // Strict GPS-First Priority: Only evaluate Network fallback when GPS has been silent > 45s
             if (now - lastGpsFixTimeMillis > GPS_FALLBACK_TIMEOUT_MS) {
                 processLocationFix(location, isGpsSource = false)
             }
@@ -140,7 +141,8 @@ class GymLocationService : Service() {
             "WAKELOCK::GymLocationServiceWakeLock"
         ).apply {
             setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L)
+            // 13-hour cap to safely cover maximum 12-hour penalty window + buffer
+            acquire(13 * 60 * 60 * 1000L)
         }
     }
 
@@ -183,6 +185,13 @@ class GymLocationService : Service() {
             }
 
             ACTION_WINDOW_EXPIRED -> {
+                // Always satisfy Android 8-15 foreground service contract immediately when woken via getForegroundService
+                startGymForeground(
+                    title = "WAKELOCK // GYM DEADLINE CHECK",
+                    body = "Verifying gym workout quota...",
+                    isUrgent = false
+                )
+
                 val isGymStillActive = prefs.getBoolean("is_gym_active", false)
                 if (!isGymStillActive) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -190,8 +199,14 @@ class GymLocationService : Service() {
                     return START_NOT_STICKY
                 }
 
+                if (alarmId == -1L) {
+                    alarmId = prefs.getLong("gym_alarm_id", -1L)
+                }
+
                 val savedAccumulated = prefs.getInt("gym_accumulated_seconds", accumulatedSeconds)
                 val savedTarget = prefs.getInt("gym_target_seconds", targetStaySeconds)
+                targetStaySeconds = savedTarget
+
                 if (savedAccumulated >= savedTarget && savedTarget > 0) {
                     completeGymSessionSuccess()
                 } else {
@@ -212,7 +227,10 @@ class GymLocationService : Service() {
             val db = WakelockDatabase.getDatabase(applicationContext)
             val alarm = db.alarmDao().getAlarmById(targetAlarmId)
             if (alarm == null) {
-                withContext(Dispatchers.Main) { stopSelf() }
+                withContext(Dispatchers.Main) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
                 return@launch
             }
 
@@ -243,7 +261,8 @@ class GymLocationService : Service() {
             lastAccuracyMeters = -1f
             statusMessage = "GO TO GYM // ALARM ACTIVE"
 
-            persistLiveTelemetry()
+            // Synchronous commit so an instant reboot is always caught by BootReceiver
+            persistLiveTelemetry(syncCommit = true)
             scheduleWindowExpiryHardwareAlarm(windowEndTimeMillis)
 
             withContext(Dispatchers.Main) {
@@ -262,11 +281,12 @@ class GymLocationService : Service() {
         targetStaySeconds = prefs.getInt("gym_target_seconds", 3600)
         windowEndTimeMillis = prefs.getLong("gym_window_end_time", 0L)
         hasArrivedAtGym = prefs.getBoolean("gym_has_ever_arrived", false)
-        isAlarmRinging = prefs.getBoolean("is_gym_alarm_ringing", true)
-        isCurrentlyInsideGym = false
+        isCurrentlyInsideGym = prefs.getBoolean("is_currently_inside_gym", false)
+        isAlarmRinging = prefs.getBoolean("is_gym_alarm_ringing", !isCurrentlyInsideGym)
         consecutiveInsideFixes = 0
         consecutiveOutsideFixes = 0
         lastGpsFixTimeMillis = System.currentTimeMillis()
+        lastValidFixTimeMillis = System.currentTimeMillis()
 
         startGymForeground(
             title = if (isAlarmRinging) "WAKELOCK // GYM ALARM ACTIVE" else "WAKELOCK // GYM TRACKING",
@@ -469,10 +489,56 @@ class GymLocationService : Service() {
         val accuracy = location.accuracy
         lastAccuracyMeters = accuracy
 
-        // LAYER 1: Strict Accuracy Gate (allows 0f for mock/test GPS providers)
+        // Compute exact geodesic distances
+        val gymResults = FloatArray(1)
+        Location.distanceBetween(location.latitude, location.longitude, gymLat, gymLng, gymResults)
+        val distToGym = gymResults[0]
+
+        var distToHome = -1f
+        var isOutsideHome = true
+        var isCloserToGym = true
+        if (hasHomeShield) {
+            val homeResults = FloatArray(1)
+            Location.distanceBetween(location.latitude, location.longitude, homeLat, homeLng, homeResults)
+            distToHome = homeResults[0]
+
+            // Dual-Anchor Voronoi + Home Exclusion Shield (Bulletproof for 120m close gyms)
+            isOutsideHome = distToHome > homeExclusionMeters
+            isCloserToGym = distToGym < distToHome
+        }
+
+        // UNIVERSAL ROOF-HOLD SAFETY FOR NETWORK FALLBACK:
+        // 1. For Close Gyms (Home Shield ON), NEVER allow cell/Wi-Fi network fixes to grant entry.
+        // 2. While already verified INSIDE any gym (tin/patra or concrete roof), NEVER let noisy
+        //    network/cell-tower drift falsely pause the timer — only trigger network exit if the user
+        //    is unmistakably far away (beyond gymRadius + accuracy + 150m).
+        if (!isGpsSource) {
+            if (!isCurrentlyInsideGym) {
+                if (hasHomeShield || accuracy > accuracyGateMeters) {
+                    return
+                }
+            } else {
+                val unmistakableFarThreshold = gymRadiusMeters + accuracy + NETWORK_FAR_EXIT_MARGIN_METERS
+                if (distToGym <= unmistakableFarThreshold) {
+                    statusMessage = "INSIDE GYM ✓ // ROOF HOLD ACTIVE"
+                    persistLiveTelemetry()
+                    return
+                }
+                lastDistanceToGym = distToGym
+                lastDistanceToHome = distToHome
+                consecutiveInsideFixes = 0
+                consecutiveOutsideFixes++
+                if (consecutiveOutsideFixes >= 2) {
+                    startAlarmForPausedStateOnMain("LEFT GYM (${formatDistance(distToGym)}) // ALARM RINGING")
+                }
+                return
+            }
+        }
+
+        // LAYER 1: Strict Accuracy Gate for GPS (allows 0f for mock/test GPS providers)
         if (accuracy > accuracyGateMeters) {
             statusMessage = if (isCurrentlyInsideGym) {
-                "INDOOR SIGNAL WEAK (±${accuracy.toInt()}m) // HOLDING"
+                "INSIDE GYM ✓ // ROOF HOLD (±${accuracy.toInt()}m)"
             } else {
                 "WEAK GPS SIGNAL (±${accuracy.toInt()}m) // LOCKING..."
             }
@@ -480,30 +546,11 @@ class GymLocationService : Service() {
             return
         }
 
-        // Compute exact geodesic distances
-        val gymResults = FloatArray(1)
-        Location.distanceBetween(location.latitude, location.longitude, gymLat, gymLng, gymResults)
-        val distToGym = gymResults[0]
         lastDistanceToGym = distToGym
-
-        var isOutsideHome = true
-        var isCloserToGym = true
-        if (hasHomeShield) {
-            val homeResults = FloatArray(1)
-            Location.distanceBetween(location.latitude, location.longitude, homeLat, homeLng, homeResults)
-            val distToHome = homeResults[0]
-            lastDistanceToHome = distToHome
-
-            // LAYER 2: Dual-Anchor Voronoi + Home Exclusion Shield (Bulletproof for 120m close gyms)
-            isOutsideHome = distToHome > homeExclusionMeters
-            isCloserToGym = distToGym < distToHome
-        } else {
-            lastDistanceToHome = -1f
-        }
-
+        lastDistanceToHome = distToHome
         lastValidFixTimeMillis = System.currentTimeMillis()
 
-        // LAYER 3: Hysteresis + 2-Fix Entry Lock
+        // LAYER 2: Hysteresis + 2-Fix Entry Lock
         val effectiveRadius = if (isCurrentlyInsideGym) {
             gymRadiusMeters + HYSTERESIS_BUFFER_METERS
         } else {
@@ -528,9 +575,9 @@ class GymLocationService : Service() {
             consecutiveInsideFixes = 0
             consecutiveOutsideFixes++
 
-            val immediateExitBecauseHome = hasHomeShield && !isOutsideHome
+            val immediateExitBecauseHome = hasHomeShield && !isOutsideHome && accuracy <= 25f
             if (isCurrentlyInsideGym && (immediateExitBecauseHome || consecutiveOutsideFixes >= 2)) {
-                val pauseMsg = if (immediateExitBecauseHome) {
+                val pauseMsg = if (hasHomeShield && !isOutsideHome) {
                     "AT HOME ZONE // PAUSED - ALARM RINGING"
                 } else {
                     "LEFT GYM (${formatDistance(distToGym)}) // ALARM RINGING"
@@ -613,7 +660,6 @@ class GymLocationService : Service() {
                         handleGpsDisabledOnMain()
                     }
                 } else {
-                    // GPS is ON: clear warning & make sure GPS listener is registered (handles GPS toggled ON from Quick Panel)
                     if (isGpsOffWarningShown || !isGpsListenerRegistered) {
                         withContext(Dispatchers.Main) {
                             clearGpsOffWarningNotification()
@@ -621,11 +667,9 @@ class GymLocationService : Service() {
                         }
                     }
 
-                    // Indoor GPS signal hold expiry (> 90s completely dead GPS pauses timer & restarts alarm)
-                    if (isCurrentlyInsideGym && lastValidFixTimeMillis > 0L && (now - lastValidFixTimeMillis > INDOOR_SIGNAL_HOLD_MS)) {
-                        withContext(Dispatchers.Main) {
-                            startAlarmForPausedStateOnMain("GPS SIGNAL LOST // MOVE NEAR WINDOW")
-                        }
+                    // UNIVERSAL INDOOR ROOF HOLD
+                    if (isCurrentlyInsideGym && lastValidFixTimeMillis > 0L && (now - lastValidFixTimeMillis > ROOF_HOLD_DISPLAY_DELAY_MS)) {
+                        statusMessage = "INSIDE GYM ✓ // ROOF HOLD ACTIVE"
                     }
                 }
 
@@ -633,7 +677,7 @@ class GymLocationService : Service() {
                 if (isCurrentlyInsideGym) {
                     accumulatedSeconds++
                     if (accumulatedSeconds >= targetStaySeconds) {
-                        persistLiveTelemetry()
+                        persistLiveTelemetry(syncCommit = true)
                         withContext(Dispatchers.Main) {
                             completeGymSessionSuccess()
                         }
@@ -659,8 +703,16 @@ class GymLocationService : Service() {
     }
 
     private fun triggerWindowExpiredPenalty() {
-        val targetId = alarmId
+        val prefs = getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE)
+        val targetId = if (alarmId != -1L) alarmId else prefs.getLong("gym_alarm_id", -1L)
         audioHijackManager.stopAlarmTone()
+
+        // Mark punishment active BEFORE clearing is_gym_active to eliminate Gym HUD finish() race condition
+        prefs.edit()
+            .putBoolean("is_punishment_active", true)
+            .putLong("active_alarm_id", targetId)
+            .commit()
+
         terminateGymSessionCleanly(showCompleteNotification = false)
 
         val punishmentIntent = Intent(applicationContext, PunishmentGauntletService::class.java).apply {
@@ -691,7 +743,7 @@ class GymLocationService : Service() {
             .putLong("gym_window_end_time", 0L)
             .putLong("gym_alarm_id", -1L)
             .putString("gym_status_message", "")
-            .apply()
+            .commit()
 
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NotificationHelper.NOTIFICATION_GYM_ID)
@@ -716,9 +768,9 @@ class GymLocationService : Service() {
         stopSelf()
     }
 
-    private fun persistLiveTelemetry() {
+    private fun persistLiveTelemetry(syncCommit: Boolean = false) {
         val prefs = getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE)
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean("is_gym_active", true)
             .putLong("gym_alarm_id", alarmId)
             .putBoolean("is_gym_alarm_ringing", isAlarmRinging)
@@ -731,20 +783,38 @@ class GymLocationService : Service() {
             .putFloat("gym_last_home_distance_m", lastDistanceToHome)
             .putFloat("gym_last_accuracy_m", lastAccuracyMeters)
             .putString("gym_status_message", statusMessage)
-            .apply()
+
+        if (syncCommit) {
+            editor.commit()
+        } else {
+            editor.apply()
+        }
+    }
+
+    private fun buildWindowExpiryPendingIntent(): PendingIntent {
+        val intent = Intent(applicationContext, GymLocationService::class.java).apply {
+            action = ACTION_WINDOW_EXPIRED
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(
+                applicationContext,
+                WINDOW_EXPIRY_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else {
+            PendingIntent.getService(
+                applicationContext,
+                WINDOW_EXPIRY_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
     }
 
     private fun scheduleWindowExpiryHardwareAlarm(triggerAtMillis: Long) {
         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(applicationContext, GymLocationService::class.java).apply {
-            action = ACTION_WINDOW_EXPIRED
-        }
-        val pendingIntent = PendingIntent.getService(
-            applicationContext,
-            WINDOW_EXPIRY_REQUEST_CODE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pendingIntent = buildWindowExpiryPendingIntent()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             alarmManager.setExactAndAllowWhileIdle(
@@ -763,16 +833,7 @@ class GymLocationService : Service() {
 
     private fun cancelWindowExpiryHardwareAlarm() {
         val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(applicationContext, GymLocationService::class.java).apply {
-            action = ACTION_WINDOW_EXPIRED
-        }
-        val pendingIntent = PendingIntent.getService(
-            applicationContext,
-            WINDOW_EXPIRY_REQUEST_CODE,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        alarmManager.cancel(pendingIntent)
+        alarmManager.cancel(buildWindowExpiryPendingIntent())
     }
 
     private fun launchGymActivityScreen(targetAlarmId: Long) {
@@ -866,12 +927,22 @@ class GymLocationService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             }
 
-            ServiceCompat.startForeground(
-                this,
-                NotificationHelper.NOTIFICATION_GYM_ID,
-                notification,
-                fgsType
-            )
+            try {
+                ServiceCompat.startForeground(
+                    this,
+                    NotificationHelper.NOTIFICATION_GYM_ID,
+                    notification,
+                    fgsType
+                )
+            } catch (se: SecurityException) {
+                // Safe fallback on Android 14/15 if background location permission was revoked by OS
+                ServiceCompat.startForeground(
+                    this,
+                    NotificationHelper.NOTIFICATION_GYM_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            }
         } else {
             startForeground(NotificationHelper.NOTIFICATION_GYM_ID, notification)
         }
@@ -893,7 +964,7 @@ class GymLocationService : Service() {
             )
             isCurrentlyInsideGym -> Pair(
                 "INSIDE GYM ✓ // $progressText",
-                "Timer running • $windowText"
+                "$statusMessage • $windowText"
             )
             else -> Pair(
                 "GYM PAUSED // $progressText",
