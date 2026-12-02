@@ -36,26 +36,37 @@ class AlarmReceiver : BroadcastReceiver() {
 
                 if (alarm != null && alarm.isEnabled) {
                     val currentTime = System.currentTimeMillis()
+                    var effectiveAlarm = alarm
 
-                    // Option 1: 1-Time Skip
-                    if (alarm.skipNextOnce) {
-                        val rearmedAlarm = alarm.copy(skipNextOnce = false)
+                    // Option 1: 1-Time Skip (uses 60s minDelay to prevent same-minute double trigger)
+                    if (effectiveAlarm.skipNextOnce) {
+                        val rearmedAlarm = effectiveAlarm.copy(skipNextOnce = false)
                         db.alarmDao().updateAlarm(rearmedAlarm)
-                        AlarmScheduler.scheduleAlarm(context, rearmedAlarm)
+                        AlarmScheduler.scheduleAlarm(context, rearmedAlarm, minDelayMillis = 60_000L)
                         return@launch
                     }
 
                     // Option 2: Paused Until Date
-                    if (alarm.pauseUntilTimestamp > currentTime) {
-                        AlarmScheduler.scheduleAlarm(context, alarm)
+                    if (effectiveAlarm.pauseUntilTimestamp > currentTime) {
+                        AlarmScheduler.scheduleAlarm(context, effectiveAlarm, minDelayMillis = 60_000L)
                         return@launch
-                    } else if (alarm.pauseUntilTimestamp > 0L) {
-                        val resumedAlarm = alarm.copy(pauseUntilTimestamp = 0L)
-                        db.alarmDao().updateAlarm(resumedAlarm)
+                    } else if (effectiveAlarm.pauseUntilTimestamp > 0L) {
+                        effectiveAlarm = effectiveAlarm.copy(pauseUntilTimestamp = 0L)
+                        db.alarmDao().updateAlarm(effectiveAlarm)
+                    }
+
+                    // Always schedule the NEXT valid occurrence cleanly (never within the same minute)
+                    AlarmScheduler.scheduleAlarm(context, effectiveAlarm, minDelayMillis = 60_000L)
+
+                    // Guard: If 100-round Brutal Punishment is already active, do not overwrite it
+                    val prefs = context.getSharedPreferences("wakelock_prefs", Context.MODE_PRIVATE)
+                    val isPunishmentRunning = prefs.getBoolean("is_punishment_active", false)
+                    if (isPunishmentRunning) {
+                        return@launch
                     }
 
                     // Route cleanly: Gym Location Protocol vs Morning Wake-Up Protocol
-                    if (alarm.isGymMode) {
+                    if (effectiveAlarm.isGymMode) {
                         val gymIntent = Intent(context, GymLocationService::class.java).apply {
                             action = GymLocationService.ACTION_START_GYM_SESSION
                             putExtra(GymLocationService.EXTRA_ALARM_ID, alarmId)
@@ -68,8 +79,6 @@ class AlarmReceiver : BroadcastReceiver() {
                         }
                         ContextCompat.startForegroundService(context, startServiceIntent)
                     }
-
-                    AlarmScheduler.scheduleAlarm(context, alarm)
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
