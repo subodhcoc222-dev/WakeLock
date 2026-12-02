@@ -12,6 +12,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -62,6 +63,7 @@ import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.data.model.MissionDifficulty
 import com.anekar.wakelock.receiver.AlarmScheduler
+import com.anekar.wakelock.service.GymLocationService
 import com.anekar.wakelock.ui.components.PermissionAuditCards
 import com.anekar.wakelock.ui.components.checkPermissions
 import com.anekar.wakelock.ui.theme.*
@@ -80,6 +82,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
 class MainActivity : ComponentActivity() {
@@ -123,6 +126,22 @@ private fun formatHmsCompact(totalSeconds: Int): String {
     val m = (safe % 3600) / 60
     val s = safe % 60
     return String.format("%02d:%02d:%02d", h, m, s)
+}
+
+private fun formatDaysSummary(daysOfWeek: List<Int>): String {
+    val validSet = daysOfWeek.filter { it in Calendar.SUNDAY..Calendar.SATURDAY }.toSet()
+    if (validSet.isEmpty() || validSet.size == 7) return "EVERYDAY"
+
+    val orderedLabels = listOf(
+        Calendar.MONDAY to "MON",
+        Calendar.TUESDAY to "TUE",
+        Calendar.WEDNESDAY to "WED",
+        Calendar.THURSDAY to "THU",
+        Calendar.FRIDAY to "FRI",
+        Calendar.SATURDAY to "SAT",
+        Calendar.SUNDAY to "SUN"
+    )
+    return orderedLabels.filter { validSet.contains(it.first) }.joinToString(" ") { it.second }
 }
 
 private fun computeMetersBetween(lat1: Double, lng1: Double, lat2: Double, lng2: Double): Float {
@@ -197,6 +216,7 @@ fun MainDashboardScreen() {
     var gymWindowEndTime by remember { mutableLongStateOf(prefs.getLong("gym_window_end_time", 0L)) }
     var gymLastDistance by remember { mutableFloatStateOf(prefs.getFloat("gym_last_distance_m", -1f)) }
     var gymStatusMessage by remember { mutableStateOf(prefs.getString("gym_status_message", "") ?: "") }
+    var lastStaleResolveTriggerMs by remember { mutableLongStateOf(0L) }
 
     val isSystemLocked = isSurveillanceActive || isGymActive
 
@@ -216,20 +236,44 @@ fun MainDashboardScreen() {
         gymWindowEndTime = prefs.getLong("gym_window_end_time", 0L)
         gymLastDistance = prefs.getFloat("gym_last_distance_m", -1f)
         gymStatusMessage = prefs.getString("gym_status_message", "") ?: ""
+
+        // SELF-HEAL WATCHDOG: If OS killed service right past window expiry, force clean resolution
+        val now = System.currentTimeMillis()
+        if (isGymActive && gymWindowEndTime > 0L && now > (gymWindowEndTime + 15_000L)) {
+            if (now - lastStaleResolveTriggerMs > 15_000L) {
+                lastStaleResolveTriggerMs = now
+                try {
+                    val resolveIntent = Intent(context, GymLocationService::class.java).apply {
+                        action = GymLocationService.ACTION_WINDOW_EXPIRED
+                    }
+                    ContextCompat.startForegroundService(context, resolveIntent)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
+            }
+        }
     }
 
     fun refreshAlarms() {
         CoroutineScope(Dispatchers.IO).launch {
             val list = db.alarmDao().getAllAlarms()
+            val updatedPerms = checkPermissions(context)
             val activeInPrefs = prefs.getBoolean("is_surveillance_active", false)
             val activeInDb = list.any { it.isSurveillanceActive }
             val isRunning = activeInPrefs || activeInDb
             val curCheck = prefs.getInt("cached_current_check", 1)
             val totChecks = prefs.getInt("cached_total_checks", 1)
 
+            // 365-Day Self-Heal: Keep all enabled alarms registered with hardware AlarmManager
+            if (updatedPerms.hasExactAlarm) {
+                list.filter { it.isEnabled }.forEach { alarm ->
+                    AlarmScheduler.scheduleAlarm(context, alarm)
+                }
+            }
+
             withContext(Dispatchers.Main) {
                 alarms = list
-                permissionState = checkPermissions(context)
+                permissionState = updatedPerms
                 isSurveillanceActive = isRunning
                 activeCurrentCheck = curCheck
                 activeTotalChecks = totChecks
@@ -858,7 +902,6 @@ fun AlarmProtocolCard(
         shape = RoundedCornerShape(8.dp)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Mode Tag
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -879,15 +922,13 @@ fun AlarmProtocolCard(
                     )
                 }
 
-                if (alarm.isGymMode && alarm.hasHomeShield) {
-                    Text(
-                        text = "HOME SHIELD ON",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 9.sp,
-                        color = WarningAmber
-                    )
-                }
+                Text(
+                    text = formatDaysSummary(alarm.daysOfWeek),
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.sp,
+                    color = if (alarm.isGymMode && alarm.hasHomeShield) WarningAmber else TextMuted
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -942,8 +983,9 @@ fun AlarmProtocolCard(
             if (alarm.isGymMode) {
                 val stayDisplay = formatDurationHm(alarm.gymStayTargetSeconds)
                 val windowDisplay = formatDurationHm(alarm.gymWindowDurationSeconds)
+                val shieldBadge = if (alarm.hasHomeShield) " • [HOME SHIELD]" else ""
                 Text(
-                    text = "STAY: $stayDisplay • WINDOW: $windowDisplay • RADIUS: ${alarm.gymRadiusMeters}m$audioBadge$suspensionBadge",
+                    text = "STAY: $stayDisplay • WINDOW: $windowDisplay • RADIUS: ${alarm.gymRadiusMeters}m$shieldBadge$audioBadge$suspensionBadge",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = if (suspensionBadge.isNotEmpty()) WarningAmber else LaserGreen
@@ -1010,7 +1052,17 @@ fun AddOrEditProtocolDialog(
     var minute by remember { mutableIntStateOf(alarmToEdit?.minute ?: 0) }
     val selectedDays = remember {
         mutableStateListOf<Int>().apply {
-            addAll(alarmToEdit?.daysOfWeek ?: listOf(1, 2, 3, 4, 5, 6, 7))
+            addAll(
+                alarmToEdit?.daysOfWeek ?: listOf(
+                    Calendar.MONDAY,
+                    Calendar.TUESDAY,
+                    Calendar.WEDNESDAY,
+                    Calendar.THURSDAY,
+                    Calendar.FRIDAY,
+                    Calendar.SATURDAY,
+                    Calendar.SUNDAY
+                )
+            )
         }
     }
 
@@ -1221,17 +1273,24 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // 2. Day Selector
+                // 2. Day Selector (Exact Android Calendar.DAY_OF_WEEK mapping: Sun=1, Mon=2..Sat=7)
                 item {
                     Text("REPEAT PROTOCOL DAYS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
                     Spacer(modifier = Modifier.height(6.dp))
-                    val dayNames = listOf("M", "T", "W", "T", "F", "S", "S")
+                    val dayPairs = listOf(
+                        Calendar.MONDAY to "M",
+                        Calendar.TUESDAY to "T",
+                        Calendar.WEDNESDAY to "W",
+                        Calendar.THURSDAY to "T",
+                        Calendar.FRIDAY to "F",
+                        Calendar.SATURDAY to "S",
+                        Calendar.SUNDAY to "S"
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        dayNames.forEachIndexed { idx, name ->
-                            val dayNum = idx + 1
+                        dayPairs.forEach { (dayNum, name) ->
                             val isSelected = selectedDays.contains(dayNum)
                             Box(
                                 modifier = Modifier
@@ -2129,7 +2188,7 @@ fun AddOrEditProtocolDialog(
                                 hour = hour24,
                                 minute = minute,
                                 label = if (isGymMode) "GYM LOCATION PROTOCOL" else "ALARM PROTOCOL",
-                                daysOfWeek = selectedDays.toList(),
+                                daysOfWeek = selectedDays.distinct(),
                                 isEnabled = alarmToEdit?.isEnabled ?: true,
                                 ringtoneUri = customAudioPath,
                                 missionDifficulty = difficulty,
@@ -2272,13 +2331,11 @@ private fun ExactHoursMinutesPicker(
             color = accentColor
         )
 
-        // Exact Hours & Minutes Steppers
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // HOURS
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("HOURS", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = TextMuted)
                 Spacer(modifier = Modifier.height(4.dp))
@@ -2296,7 +2353,6 @@ private fun ExactHoursMinutesPicker(
                 }
             }
 
-            // MINUTES (Exact 1-min step + quick 5-min step)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("MINUTES", fontFamily = FontFamily.Monospace, fontSize = 9.sp, color = TextMuted)
                 Spacer(modifier = Modifier.height(4.dp))
@@ -2319,7 +2375,6 @@ private fun ExactHoursMinutesPicker(
             }
         }
 
-        // Quick Presets Row
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2374,6 +2429,7 @@ fun GpsCalibrationDialog(
     var liveAccuracy by remember { mutableFloatStateOf(-1f) }
     var gpsStatus by remember { mutableStateOf("SEARCHING SATELLITES...") }
     var hasGpsFix by remember { mutableStateOf(false) }
+    val hasDeliveredResult = remember { AtomicBoolean(false) }
 
     fun computeWeightedCentroid(): Pair<Double, Double>? {
         if (collectedFixes.isEmpty()) return null
@@ -2388,6 +2444,12 @@ fun GpsCalibrationDialog(
             sumLng += loc.longitude * weight
         }
         return if (sumWeight > 0.0) Pair(sumLat / sumWeight, sumLng / sumWeight) else null
+    }
+
+    fun deliverCalibratedResult(lat: Double, lng: Double) {
+        if (hasDeliveredResult.compareAndSet(false, true)) {
+            onCalibrated(lat, lng)
+        }
     }
 
     LaunchedEffect(hasFinePermission) {
@@ -2405,9 +2467,9 @@ fun GpsCalibrationDialog(
             }
             val centroid = computeWeightedCentroid()
             if (centroid != null) {
-                onCalibrated(centroid.first, centroid.second)
+                deliverCalibratedResult(centroid.first, centroid.second)
             } else {
-                gpsStatus = "STILL WAITING FOR GPS LOCK... STEP NEAR WINDOW"
+                gpsStatus = "STILL WAITING FOR GPS LOCK... STEP NEAR GATE/WINDOW"
             }
         }
     }
@@ -2443,7 +2505,6 @@ fun GpsCalibrationDialog(
 
             val netListener = object : LocationListener {
                 override fun onLocationChanged(location: Location) {
-                    // Only fallback to network if GPS hasn't delivered any fix after 8 seconds
                     if (!hasGpsFix && elapsedSec >= 8 && location.accuracy <= 40f) {
                         liveLat = location.latitude
                         liveLng = location.longitude
@@ -2588,7 +2649,7 @@ fun GpsCalibrationDialog(
                         onClick = {
                             val centroid = computeWeightedCentroid()
                             if (centroid != null) {
-                                onCalibrated(centroid.first, centroid.second)
+                                deliverCalibratedResult(centroid.first, centroid.second)
                             }
                         },
                         enabled = collectedFixes.isNotEmpty(),
@@ -2617,6 +2678,16 @@ fun DeskQrRegistrationDialog(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestOnScanned by rememberUpdatedState(onScanned)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
+    val hasScannedOnce = remember { AtomicBoolean(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            cameraExecutor.shutdown()
+        }
+    }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -2662,8 +2733,14 @@ fun DeskQrRegistrationDialog(
                                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                     .build()
 
-                                analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { imageProxy ->
-                                    processRegistrationImageProxy(scanner, imageProxy, onScanned)
+                                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                    processRegistrationImageProxy(scanner, imageProxy) { raw ->
+                                        if (hasScannedOnce.compareAndSet(false, true)) {
+                                            mainHandler.post {
+                                                latestOnScanned(raw)
+                                            }
+                                        }
+                                    }
                                 }
 
                                 try {
