@@ -55,6 +55,7 @@ import com.anekar.wakelock.service.GymLocationService
 import com.anekar.wakelock.service.PunishmentGauntletService
 import com.anekar.wakelock.service.WakeUpSurveillanceService
 import com.anekar.wakelock.ui.theme.*
+import com.anekar.wakelock.widget.WakelockWidgetProvider
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -144,6 +145,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 .putLong("active_alarm_id", alarmId)
                 .putBoolean("is_punishment_active", true)
                 .apply()
+            WakelockWidgetProvider.requestUpdate(this)
             loadAlarmData(alarmId)
             return
         }
@@ -188,6 +190,7 @@ class AlarmTriggerActivity : ComponentActivity() {
             .putInt("failed_check_index", failedCheckIndex)
             .apply()
 
+        WakelockWidgetProvider.requestUpdate(this)
         loadAlarmData(alarmId)
     }
 
@@ -579,6 +582,7 @@ class AlarmTriggerActivity : ComponentActivity() {
             action = WakeUpSurveillanceService.ACTION_CONFIRM_AWAKE
         }
         startService(serviceIntent)
+        WakelockWidgetProvider.requestUpdate(this)
         finish()
     }
 
@@ -1156,6 +1160,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 feedbackMessage = "75s TIMEOUT! PROGRESS WIPED TO ROUND 1 // SIREN ACTIVE"
                 currentRound = 1
                 prefs.edit().putInt("punishment_current_round", 1).apply()
+                WakelockWidgetProvider.requestUpdate(this@AlarmTriggerActivity)
                 userInput = ""
                 isAdvancingRound = false
                 problem = MathMissionGenerator.generateProblem(difficulty)
@@ -1357,6 +1362,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                                     currentRound++
                                     if (isPunishment) {
                                         prefs.edit().putInt("punishment_current_round", currentRound).apply()
+                                        WakelockWidgetProvider.requestUpdate(this@AlarmTriggerActivity)
                                     }
                                     problem = MathMissionGenerator.generateProblem(difficulty)
                                     userInput = ""
@@ -1414,6 +1420,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                         } else {
                             stopService(Intent(this@AlarmTriggerActivity, AlarmForegroundService::class.java))
                         }
+                        WakelockWidgetProvider.requestUpdate(this@AlarmTriggerActivity)
                         finish()
                     }
                 )
@@ -1437,6 +1444,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 action = PunishmentGauntletService.ACTION_COMPLETE_GAUNTLET
             }
             startService(serviceIntent)
+            WakelockWidgetProvider.requestUpdate(this)
             finish()
         } else {
             val stopAlarmIntent = Intent(this, AlarmForegroundService::class.java).apply {
@@ -1457,6 +1465,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                 }
                 startService(surveillanceIntent)
             }
+            WakelockWidgetProvider.requestUpdate(this)
             finish()
         }
     }
