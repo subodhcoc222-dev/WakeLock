@@ -28,6 +28,7 @@ import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.service.audio.AudioHijackManager
 import com.anekar.wakelock.ui.AlarmTriggerActivity
 import com.anekar.wakelock.util.NotificationHelper
+import com.anekar.wakelock.widget.WakelockWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -264,6 +265,7 @@ class GymLocationService : Service() {
             // Synchronous commit so an instant reboot is always caught by BootReceiver
             persistLiveTelemetry(syncCommit = true)
             scheduleWindowExpiryHardwareAlarm(windowEndTimeMillis)
+            WakelockWidgetProvider.requestUpdate(applicationContext)
 
             withContext(Dispatchers.Main) {
                 audioHijackManager.startAlarmTone(alarm.ringtoneUri)
@@ -324,6 +326,7 @@ class GymLocationService : Service() {
             }
 
             scheduleWindowExpiryHardwareAlarm(windowEndTimeMillis)
+            WakelockWidgetProvider.requestUpdate(applicationContext)
 
             withContext(Dispatchers.Main) {
                 if (isAlarmRinging) {
@@ -410,6 +413,7 @@ class GymLocationService : Service() {
     }
 
     private fun startAlarmForPausedStateOnMain(reasonMessage: String) {
+        val stateChanged = isCurrentlyInsideGym || !isAlarmRinging || statusMessage != reasonMessage
         isCurrentlyInsideGym = false
         consecutiveInsideFixes = 0
         statusMessage = reasonMessage
@@ -421,6 +425,9 @@ class GymLocationService : Service() {
 
         persistLiveTelemetry()
         updateLiveNotification()
+        if (stateChanged) {
+            WakelockWidgetProvider.requestUpdate(applicationContext)
+        }
     }
 
     private fun handleGpsDisabledOnMain() {
@@ -477,6 +484,7 @@ class GymLocationService : Service() {
         isGpsOffWarningShown = false
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(NOTIFICATION_GPS_WARNING_ID)
+        WakelockWidgetProvider.requestUpdate(applicationContext)
     }
 
     private fun processLocationFix(location: Location, isGpsSource: Boolean) {
@@ -507,11 +515,7 @@ class GymLocationService : Service() {
             isCloserToGym = distToGym < distToHome
         }
 
-        // UNIVERSAL ROOF-HOLD SAFETY FOR NETWORK FALLBACK:
-        // 1. For Close Gyms (Home Shield ON), NEVER allow cell/Wi-Fi network fixes to grant entry.
-        // 2. While already verified INSIDE any gym (tin/patra or concrete roof), NEVER let noisy
-        //    network/cell-tower drift falsely pause the timer — only trigger network exit if the user
-        //    is unmistakably far away (beyond gymRadius + accuracy + 150m).
+        // UNIVERSAL ROOF-HOLD SAFETY FOR NETWORK FALLBACK
         if (!isGpsSource) {
             if (!isCurrentlyInsideGym) {
                 if (hasHomeShield || accuracy > accuracyGateMeters) {
@@ -624,6 +628,7 @@ class GymLocationService : Service() {
 
         persistLiveTelemetry()
         updateLiveNotification()
+        WakelockWidgetProvider.requestUpdate(applicationContext)
     }
 
     private fun startSessionTicker() {
@@ -692,6 +697,11 @@ class GymLocationService : Service() {
                         updateLiveNotification()
                     }
                 }
+
+                // Smooth 30s Apple Ring & Battery Bar sync (Chronometer ticks live at 0% CPU in between)
+                if (tickCounter % 30 == 0) {
+                    WakelockWidgetProvider.requestUpdate(applicationContext)
+                }
             }
         }
     }
@@ -720,6 +730,7 @@ class GymLocationService : Service() {
             putExtra(PunishmentGauntletService.EXTRA_ALARM_ID, targetId)
         }
         ContextCompat.startForegroundService(applicationContext, punishmentIntent)
+        WakelockWidgetProvider.requestUpdate(applicationContext)
     }
 
     private fun terminateGymSessionCleanly(showCompleteNotification: Boolean) {
@@ -759,6 +770,8 @@ class GymLocationService : Service() {
                 .build()
             nm.notify(NotificationHelper.NOTIFICATION_GYM_COMPLETE_ID, completeNotif)
         }
+
+        WakelockWidgetProvider.requestUpdate(applicationContext)
 
         if (wakeLock?.isHeld == true) {
             wakeLock?.release()
