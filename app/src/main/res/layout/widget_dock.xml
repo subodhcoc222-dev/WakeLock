@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_bg_dock"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="6dp">
+
+    <!-- Monochrome Status Dot (24x24 Canvas Bitmap) -->
+    <ImageView
+        android:id="@+id/widget_status_dot"
+        android:layout_width="13dp"
+        android:layout_height="13dp"
+        android:contentDescription="@string/app_name"
+        android:scaleType="fitCenter" />
+
+    <!-- Primary State Title -->
+    <TextView
+        android:id="@+id/widget_dock_primary"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:fontFamily="sans-serif-medium"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.06"
+        android:maxLines="1"
+        android:text="ARMED"
+        android:textAllCaps="true"
+        android:textColor="#FFFFFF"
+        android:textSize="10.5sp"
+        android:textStyle="bold" />
+
+    <!-- Secondary Middle Telemetry (Hidden cleanly when width <= 185dp) -->
+    <TextView
+        android:id="@+id/widget_dock_secondary"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:layout_marginEnd="6dp"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:fontFamily="monospace"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="05:00A • 06:00P"
+        android:textColor="#A1A1AA"
+        android:textSize="10.5sp" />
+
+    <!-- Fallback Flex Spacer when Secondary Text is Hidden -->
+    <FrameLayout
+        android:id="@+id/widget_dock_spacer"
+        android:layout_width="0dp"
+        android:layout_height="1dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
+
+    <!-- Live 0% CPU Chronometer (Gym Active) -->
+    <Chronometer
+        android:id="@+id/widget_dock_chronometer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:fontFamily="monospace"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Static Monospace Metric -->
+    <TextView
+        android:id="@+id/widget_dock_value"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:fontFamily="monospace"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:text="24/7"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:textStyle="bold" />
+
+    <!-- Compact Right Pill (Inverted Pure White when Active) -->
+    <TextView
+        android:id="@+id/widget_dock_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/widget_pill_neutral"
+        android:fontFamily="sans-serif-medium"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.07"
+        android:maxLines="1"
+        android:paddingStart="9dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="9dp"
+        android:paddingBottom="4dp"
+        android:text="GYM"
+        android:textAllCaps="true"
+        android:textColor="#E4E4E7"
+        android:textSize="8.5sp"
+        android:textStyle="bold" />
+
+    <!-- Subtle 1-Tap Refresh -->
+    <ImageView
+        android:id="@+id/widget_refresh_btn"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:alpha="0.80"
+        android:contentDescription="@string/app_name"
+        android:padding="3dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/ic_widget_refresh" />
+
+</LinearLayout>
