@@ -135,6 +135,19 @@
             </intent-filter>
         </receiver>
 
+        <!-- Apple / One UI Style Live Home Screen Widget -->
+        <receiver
+            android:name=".widget.WakelockWidgetProvider"
+            android:exported="true"
+            android:label="WAKELOCK // Live Protocol">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wakelock_widget_info" />
+        </receiver>
+
     </application>
 
 </manifest>
