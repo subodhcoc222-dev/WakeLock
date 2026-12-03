@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Top Padlock Shackle (Heavy U-Arch) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M43,45.5 L43,37 A11,11 0 0,1 65,37 L65,45.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="butt"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.6" />
+
+    <!-- Twin Minimalist Alarm Bell Shoulders -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M30.4,52.4 A25.5,25.5 0 0,1 36.3,43.7"
+        android:strokeColor="#D9FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M71.7,43.7 A25.5,25.5 0 0,1 77.6,52.4"
+        android:strokeColor="#D9FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.8" />
+
+    <!-- Circular Watch-Lock Outer Bezel -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,42 A20,20 0 1,0 54,82 A20,20 0 1,0 54,42 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.6" />
+
+    <!-- 4 Precision Cardinal Watch Ticks (12, 3, 6, 9) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,47.5 L54,50.5 M68.5,62 L65.5,62 M54,76.5 L54,73.5 M39.5,62 L42.5,62"
+        android:strokeColor="#B3FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.0" />
+
+    <!-- Alarm Clock Hands (Classic 10:10 Precision Angle) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,62 L47.0,57.1"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.4" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,62 L63.4,55.4"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="3.0" />
+
+    <!-- Center Pivot Core -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,59.4 A2.6,2.6 0 1,0 54,64.6 A2.6,2.6 0 1,0 54,59.4 Z" />
+
+</vector>
