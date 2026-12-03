@@ -559,7 +559,7 @@ class WakelockWidgetProvider : AppWidgetProvider() {
 
             val innerRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 2f
+                this.strokeWidth = 2f
                 color = Color.parseColor("#252936")
             }
             canvas.drawCircle(cx, cy, radius - (strokeWidth * 0.55f), innerRimPaint)
