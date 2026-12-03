@@ -67,6 +67,7 @@ import com.anekar.wakelock.service.GymLocationService
 import com.anekar.wakelock.ui.components.PermissionAuditCards
 import com.anekar.wakelock.ui.components.checkPermissions
 import com.anekar.wakelock.ui.theme.*
+import com.anekar.wakelock.widget.WakelockWidgetProvider
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -270,6 +271,9 @@ fun MainDashboardScreen() {
                     AlarmScheduler.scheduleAlarm(context, alarm)
                 }
             }
+
+            // Keep Home Screen Apple/One UI Widget synced with latest schedule & permissions
+            WakelockWidgetProvider.requestUpdate(context)
 
             withContext(Dispatchers.Main) {
                 alarms = list
