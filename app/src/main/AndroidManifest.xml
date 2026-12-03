@@ -135,17 +135,56 @@
             </intent-filter>
         </receiver>
 
-        <!-- Apple / One UI Style Live Home Screen Widget -->
+        <!-- 1. Wide 4x2 Monochrome Command Card -->
         <receiver
             android:name=".widget.WakelockWidgetProvider"
             android:exported="true"
-            android:label="WAKELOCK // Live Protocol">
+            android:label="WAKELOCK // Command 4×2">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/wakelock_widget_info" />
+        </receiver>
+
+        <!-- 2. Square 2x2 Gym Chronograph Ring -->
+        <receiver
+            android:name=".widget.GymRingWidgetProvider"
+            android:exported="true"
+            android:label="WAKELOCK // Gym Ring 2×2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wakelock_gym_ring_info" />
+        </receiver>
+
+        <!-- 3. Square 2x2 Wake-Up Chronograph Ring -->
+        <receiver
+            android:name=".widget.WakeUpRingWidgetProvider"
+            android:exported="true"
+            android:label="WAKELOCK // Wake-Up Ring 2×2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wakelock_wakeup_ring_info" />
+        </receiver>
+
+        <!-- 4. Slim 4x1 Monochrome Status Dock -->
+        <receiver
+            android:name=".widget.WakelockDockWidgetProvider"
+            android:exported="true"
+            android:label="WAKELOCK // Status Dock 4×1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/wakelock_dock_info" />
         </receiver>
 
     </application>
