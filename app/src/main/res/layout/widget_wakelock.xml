@@ -3,293 +3,343 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_apple_bg"
-    android:gravity="center_vertical"
-    android:orientation="horizontal"
-    android:paddingStart="14dp"
-    android:paddingTop="12dp"
-    android:paddingEnd="16dp"
-    android:paddingBottom="12dp">
+    android:background="@drawable/widget_bg_card"
+    android:orientation="vertical"
+    android:paddingStart="13dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="10dp">
 
-    <!-- LEFT: Apple-Style Retina Circular Battery / Progress Ring -->
-    <FrameLayout
-        android:layout_width="104dp"
-        android:layout_height="104dp"
-        android:layout_gravity="center_vertical">
+    <!-- TOP BAR: Monochrome Dot + Corner Tag + Right Telemetry + Refresh -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
 
         <ImageView
-            android:id="@+id/widget_ring_image"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
+            android:id="@+id/widget_status_dot"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
             android:contentDescription="@string/app_name"
             android:scaleType="fitCenter" />
-    </FrameLayout>
 
-    <!-- RIGHT: Adaptive Apple / One UI Information Panel -->
+        <TextView
+            android:id="@+id/widget_tag"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_bg_tag"
+            android:fontFamily="sans-serif-medium"
+            android:includeFontPadding="false"
+            android:letterSpacing="0.08"
+            android:maxLines="1"
+            android:paddingStart="7dp"
+            android:paddingTop="3dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="3dp"
+            android:text="ARMED"
+            android:textAllCaps="true"
+            android:textColor="#E4E4E7"
+            android:textSize="8.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_top_meta"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:gravity="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="WAKELOCK"
+            android:textColor="#A1A1AA"
+            android:textSize="9.5sp" />
+
+        <ImageView
+            android:id="@+id/widget_refresh_btn"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:alpha="0.80"
+            android:contentDescription="@string/app_name"
+            android:padding="3dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_refresh" />
+    </LinearLayout>
+
+    <!-- MAIN BODY: Left 60-Tick Chronograph Ring + Right Telemetry / Standby Tiles -->
     <LinearLayout
-        android:layout_width="0dp"
-        android:layout_height="match_parent"
-        android:layout_marginStart="14dp"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
         android:gravity="center_vertical"
-        android:orientation="vertical">
+        android:orientation="horizontal">
 
-        <!-- TOP BAR: Status Pill + Right Telemetry Tag -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+        <!-- LEFT: 60-Tick Watch Dial Ring -->
+        <FrameLayout
+            android:layout_width="86dp"
+            android:layout_height="86dp"
+            android:layout_gravity="center_vertical">
 
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/widget_status_pill_bg"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="8dp"
-                android:paddingTop="3dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="3dp">
-
-                <TextView
-                    android:id="@+id/widget_status_dot"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:includeFontPadding="false"
-                    android:text="●"
-                    android:textColor="#30D158"
-                    android:textSize="8sp" />
-
-                <TextView
-                    android:id="@+id/widget_status_label"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="5dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="0.06"
-                    android:maxLines="1"
-                    android:text="ARMED"
-                    android:textColor="#F5F5F7"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/widget_top_meta"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif-medium"
-                android:gravity="end"
-                android:includeFontPadding="false"
-                android:maxLines="1"
-                android:text="WAKELOCK"
-                android:textColor="#8E8E93"
-                android:textSize="9.5sp" />
-        </LinearLayout>
-
-        <!-- MODE A: ACTIVE SESSION (GYM / SURVEILLANCE / PENALTY) -->
-        <LinearLayout
-            android:id="@+id/widget_active_container"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="vertical"
-            android:visibility="gone">
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:gravity="bottom"
-                android:orientation="horizontal">
-
-                <!-- 0% CPU Native Live Countdown Chronometer -->
-                <Chronometer
-                    android:id="@+id/widget_chronometer"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="-0.02"
-                    android:textColor="#FFFFFF"
-                    android:textSize="27sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
-
-                <!-- Static Precision Readout (when Paused / Ringing / Rounds) -->
-                <TextView
-                    android:id="@+id/widget_primary_value"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="-0.02"
-                    android:maxLines="1"
-                    android:text="60:00"
-                    android:textColor="#FFFFFF"
-                    android:textSize="27sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/widget_primary_unit"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:layout_marginBottom="3dp"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="0.06"
-                    android:maxLines="1"
-                    android:text="LEFT"
-                    android:textColor="#8E8E93"
-                    android:textSize="10.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/widget_subtitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="end"
-                android:fontFamily="sans-serif"
-                android:maxLines="1"
-                android:text="Reach gym to silence alarm"
-                android:textColor="#AEAEB2"
-                android:textSize="11sp" />
-
-            <!-- Apple Battery-Drain Bar (Shifts Green -> Amber -> Red) -->
             <ImageView
-                android:id="@+id/widget_battery_bar"
+                android:id="@+id/widget_ring_image"
                 android:layout_width="match_parent"
-                android:layout_height="10dp"
-                android:layout_marginTop="8dp"
+                android:layout_height="match_parent"
                 android:contentDescription="@string/app_name"
-                android:scaleType="fitXY" />
+                android:scaleType="fitCenter" />
 
-            <!-- Bottom Footer Telemetry -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_gravity="center"
+                android:gravity="center"
+                android:orientation="vertical">
 
                 <TextView
-                    android:id="@+id/widget_footer_left"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:maxLines="1"
-                    android:text="Done 00m / 60m"
-                    android:textColor="#8E8E93"
-                    android:textSize="9.5sp" />
-
-                <TextView
-                    android:id="@+id/widget_footer_right"
+                    android:id="@+id/widget_ring_value"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:fontFamily="sans-serif-medium"
+                    android:fontFamily="monospace"
                     android:includeFontPadding="false"
                     android:maxLines="1"
-                    android:text="Ends 09:00 PM"
-                    android:textColor="#FF9F0A"
-                    android:textSize="9.5sp"
+                    android:text="24/7"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_ring_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.06"
+                    android:maxLines="1"
+                    android:text="SYNC"
+                    android:textAllCaps="true"
+                    android:textColor="#A1A1AA"
+                    android:textSize="7.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
-        </LinearLayout>
+        </FrameLayout>
 
-        <!-- MODE B: STANDBY GLASS TILES (MORNING + GYM NEXT ALARMS) -->
+        <!-- RIGHT PANEL -->
         <LinearLayout
-            android:id="@+id/widget_standby_container"
-            android:layout_width="match_parent"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="vertical"
-            android:visibility="visible">
+            android:layout_marginStart="12dp"
+            android:layout_weight="1"
+            android:gravity="center_vertical"
+            android:orientation="vertical">
 
-            <!-- Morning Wake-Up Glass Tile -->
+            <!-- MODE A: ACTIVE SESSION (GYM / SURVEILLANCE / PENALTY) -->
             <LinearLayout
+                android:id="@+id/widget_active_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:background="@drawable/widget_glass_tile_bg"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="11dp"
-                android:paddingTop="7dp"
-                android:paddingEnd="11dp"
-                android:paddingBottom="7dp">
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <Chronometer
+                        android:id="@+id/widget_chronometer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:textColor="#FFFFFF"
+                        android:textSize="22sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+
+                    <TextView
+                        android:id="@+id/widget_primary_value"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:includeFontPadding="false"
+                        android:maxLines="1"
+                        android:text="60:00"
+                        android:textColor="#FFFFFF"
+                        android:textSize="22sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_primary_unit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_marginBottom="2dp"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:letterSpacing="0.08"
+                        android:maxLines="1"
+                        android:text="LEFT"
+                        android:textAllCaps="true"
+                        android:textColor="#A1A1AA"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <TextView
-                    android:layout_width="0dp"
+                    android:id="@+id/widget_subtitle"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="0.06"
-                    android:text="WAKE-UP"
-                    android:textColor="#8E8E93"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif"
+                    android:maxLines="1"
+                    android:text="Reach gym to silence alarm"
+                    android:textColor="#A1A1AA"
+                    android:textSize="10.5sp" />
 
-                <TextView
-                    android:id="@+id/widget_morning_time"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:text="05:00 AM"
-                    android:textColor="#FFFFFF"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                <!-- Monochrome Capsule Bar (320x18 Canvas Bitmap) -->
+                <ImageView
+                    android:id="@+id/widget_capsule_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="8dp"
+                    android:layout_marginTop="8dp"
+                    android:contentDescription="@string/app_name"
+                    android:scaleType="fitXY" />
             </LinearLayout>
 
-            <!-- Gym GPS Glass Tile -->
+            <!-- MODE B: STANDBY SMOKED GLASS TILES -->
             <LinearLayout
+                android:id="@+id/widget_standby_container"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:background="@drawable/widget_glass_tile_bg"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="11dp"
-                android:paddingTop="7dp"
-                android:paddingEnd="11dp"
-                android:paddingBottom="7dp">
+                android:orientation="vertical"
+                android:visibility="visible">
 
-                <TextView
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:letterSpacing="0.06"
-                    android:text="GYM GPS"
-                    android:textColor="#30D158"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
+                    android:background="@drawable/widget_pill_neutral"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="6dp">
 
-                <TextView
-                    android:id="@+id/widget_gym_time"
-                    android:layout_width="wrap_content"
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:letterSpacing="0.08"
+                        android:text="WAKE-UP"
+                        android:textAllCaps="true"
+                        android:textColor="#A1A1AA"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_morning_time"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:includeFontPadding="false"
+                        android:text="05:00 AM"
+                        android:textColor="#FFFFFF"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:fontFamily="sans-serif-medium"
-                    android:includeFontPadding="false"
-                    android:text="06:00 PM"
-                    android:textColor="#FFFFFF"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/widget_pill_neutral"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="10dp"
+                    android:paddingTop="6dp"
+                    android:paddingEnd="10dp"
+                    android:paddingBottom="6dp">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:fontFamily="sans-serif-medium"
+                        android:includeFontPadding="false"
+                        android:letterSpacing="0.08"
+                        android:text="GYM GPS"
+                        android:textAllCaps="true"
+                        android:textColor="#E4E4E7"
+                        android:textSize="8.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/widget_gym_time"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:includeFontPadding="false"
+                        android:text="06:00 PM"
+                        android:textColor="#FFFFFF"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
             </LinearLayout>
+
         </LinearLayout>
+    </LinearLayout>
 
+    <!-- BOTTOM FOOTER ROW (Hidden cleanly when height <= 104dp) -->
+    <LinearLayout
+        android:id="@+id/widget_footer_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_footer_left"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="SYSTEM ARMED // 365D"
+            android:textColor="#A1A1AA"
+            android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/widget_footer_pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/widget_bg_tag"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
+            android:text="READY"
+            android:textAllCaps="true"
+            android:textColor="#E4E4E7"
+            android:textSize="8.5sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
 </LinearLayout>
