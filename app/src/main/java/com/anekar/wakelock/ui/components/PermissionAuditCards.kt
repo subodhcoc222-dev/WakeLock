@@ -52,6 +52,7 @@ data class PermissionState(
     val hasCamera: Boolean,
     val hasFineLocation: Boolean,
     val hasBackgroundLocation: Boolean,
+    val hasBluetoothBeacon: Boolean,
     val isAutoStartAcknowledged: Boolean,
     val isOemClearanceAcknowledged: Boolean,
     val detectedOem: OemBrand
@@ -66,6 +67,7 @@ data class PermissionState(
                 hasCamera &&
                 hasFineLocation &&
                 hasBackgroundLocation &&
+                hasBluetoothBeacon &&
                 isAutoStartAcknowledged &&
                 (detectedOem == OemBrand.GENERIC || detectedOem == OemBrand.SAMSUNG || isOemClearanceAcknowledged)
 }
@@ -132,6 +134,17 @@ fun checkPermissions(context: Context): PermissionState {
         ) == PackageManager.PERMISSION_GRANTED
     } else true
 
+    val hasBluetoothBeacon = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.BLUETOOTH_ADVERTISE
+        ) == PackageManager.PERMISSION_GRANTED &&
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.BLUETOOTH_CONNECT
+        ) == PackageManager.PERMISSION_GRANTED
+    } else true
+
     val expectedServiceName = "${context.packageName}/${AntiForceStopService::class.java.canonicalName}"
     val enabledServices = Settings.Secure.getString(
         context.contentResolver,
@@ -149,6 +162,7 @@ fun checkPermissions(context: Context): PermissionState {
         hasCamera = hasCamera,
         hasFineLocation = hasFineLocation,
         hasBackgroundLocation = hasBackgroundLocation,
+        hasBluetoothBeacon = hasBluetoothBeacon,
         isAutoStartAcknowledged = isAutoStartAck,
         isOemClearanceAcknowledged = isOemAck,
         detectedOem = oem
@@ -173,6 +187,12 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
 
     val backgroundLocationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
+    ) {
+        onRefresh()
+    }
+
+    val bluetoothBeaconLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         onRefresh()
     }
@@ -232,7 +252,25 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 3. OEM Special Clearance Card
+        // 3. Bluetooth Proximity Beacon Card (SENTINEL KEY Handshake — Android 12+)
+        AnimatedVisibility(visible = !state.hasBluetoothBeacon, exit = fadeOut() + shrinkVertically()) {
+            AuditCard(
+                title = "BLUETOOTH PROXIMITY BEACON (SENTINEL KEY)",
+                description = "Master Unlock aur Setup ke waqt SENTINEL KEY phone ko direct encrypted BLE signal bhejne ke liye Nearby Devices permission zaroori hai.",
+                actionText = "ALLOW NEARBY DEVICES"
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    bluetoothBeaconLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.BLUETOOTH_ADVERTISE,
+                            Manifest.permission.BLUETOOTH_CONNECT
+                        )
+                    )
+                }
+            }
+        }
+
+        // 4. OEM Special Clearance Card
         if (state.detectedOem != OemBrand.GENERIC && state.detectedOem != OemBrand.SAMSUNG) {
             AnimatedVisibility(visible = !state.isOemClearanceAcknowledged, exit = fadeOut() + shrinkVertically()) {
                 val (oemTitle, oemDesc) = when (state.detectedOem) {
@@ -310,7 +348,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 4. Battery Whitelist Card
+        // 5. Battery Whitelist Card
         AnimatedVisibility(visible = !state.hasBatteryOpt, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "BATTERY RESTRICTION REMOVAL",
@@ -326,7 +364,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 5. Device Admin Card
+        // 6. Device Admin Card
         AnimatedVisibility(visible = !state.hasDeviceAdmin, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "ANTI-UNINSTALL GUARD",
@@ -345,7 +383,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 6. Accessibility Service Card
+        // 7. Accessibility Service Card
         AnimatedVisibility(visible = !state.hasAccessibility, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "ACCESSIBILITY (ANTI-FORCE STOP)",
@@ -357,7 +395,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 7. Camera Hardware Card
+        // 8. Camera Hardware Card
         AnimatedVisibility(visible = !state.hasCamera, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "CAMERA (DESK QR SCANNER)",
@@ -368,7 +406,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 8. GPS Precise Location Card (Step 1)
+        // 9. GPS Precise Location Card (Step 1)
         AnimatedVisibility(visible = !state.hasFineLocation, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "PRECISE GPS LOCATION (GYM MODE)",
@@ -384,7 +422,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 9. Background Location Card (Step 2 - Allow All The Time)
+        // 10. Background Location Card (Step 2 - Allow All The Time)
         AnimatedVisibility(
             visible = state.hasFineLocation && !state.hasBackgroundLocation,
             exit = fadeOut() + shrinkVertically()
@@ -400,7 +438,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 10. Notification Card
+        // 11. Notification Card
         AnimatedVisibility(visible = !state.hasNotification, exit = fadeOut() + shrinkVertically()) {
             AuditCard(
                 title = "NOTIFICATION PERMISSION",
@@ -414,7 +452,7 @@ fun PermissionAuditCards(state: PermissionState, onRefresh: () -> Unit) {
             }
         }
 
-        // 11. OEM Auto-Start Card
+        // 12. OEM Auto-Start Card
         AnimatedVisibility(visible = !state.isAutoStartAcknowledged, exit = fadeOut() + shrinkVertically()) {
             Card(
                 modifier = Modifier
