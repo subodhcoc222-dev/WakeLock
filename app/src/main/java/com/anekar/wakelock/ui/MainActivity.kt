@@ -22,7 +22,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,7 +40,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,7 +59,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.anekar.wakelock.data.WakelockSecurity
+import com.anekar.wakelock.auth.MasterSettingsDialog
+import com.anekar.wakelock.auth.MasterTotpVerificationDialog
+import com.anekar.wakelock.auth.SentinelKeySetupDialog
+import com.anekar.wakelock.auth.WakeLockKeyStore
 import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.data.model.MissionDifficulty
@@ -85,6 +89,9 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+
+private const val MAX_PAUSE_DAYS = 10L
+private const val MAX_PAUSE_MILLIS = MAX_PAUSE_DAYS * 24L * 60L * 60L * 1000L
 
 class MainActivity : ComponentActivity() {
 
@@ -126,7 +133,7 @@ private fun formatHmsCompact(totalSeconds: Int): String {
     val h = safe / 3600
     val m = (safe % 3600) / 60
     val s = safe % 60
-    return String.format("%02d:%02d:%02d", h, m, s)
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
 private fun formatDaysSummary(daysOfWeek: List<Int>): String {
@@ -183,7 +190,7 @@ fun SplashScreen() {
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "v2.0 // WAKE-UP + GYM GPS PROTOCOL",
+                text = "v2.1 // SENTINEL KEY + GYM GPS",
                 fontFamily = FontFamily.Monospace,
                 fontSize = 10.sp,
                 color = TextMuted,
@@ -203,6 +210,7 @@ fun MainDashboardScreen() {
 
     var alarms by remember { mutableStateOf<List<AlarmEntity>>(emptyList()) }
     var permissionState by remember { mutableStateOf(checkPermissions(context)) }
+    var isTotpPaired by remember { mutableStateOf(WakeLockKeyStore.isTotpLocked(context)) }
     var isSurveillanceActive by remember { mutableStateOf(false) }
     var activeCurrentCheck by remember { mutableIntStateOf(1) }
     var activeTotalChecks by remember { mutableIntStateOf(1) }
@@ -221,11 +229,34 @@ fun MainDashboardScreen() {
 
     val isSystemLocked = isSurveillanceActive || isGymActive
 
+    // Dialog States
     var showConfigDialog by remember { mutableStateOf(false) }
     var editingAlarm by remember { mutableStateOf<AlarmEntity?>(null) }
-    var selectedAlarmForPin by remember { mutableStateOf<AlarmEntity?>(null) }
-    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var alarmForDeactivation by remember { mutableStateOf<AlarmEntity?>(null) }
+    var showTotpUnlockDialog by remember { mutableStateOf(false) }
+    var totpDialogTitle by remember { mutableStateOf("MASTER TOTP UNLOCK") }
+    var pendingVerifiedAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var alarmForPauseOptions by remember { mutableStateOf<AlarmEntity?>(null) }
+
+    // One-Time Setup, Master Settings & Safe Re-Pairing Dialog States
+    var showOneTimeSetupDialog by remember { mutableStateOf(false) }
+    var showMasterSettingsDialog by remember { mutableStateOf(false) }
+    var showRePairDialog by remember { mutableStateOf(false) }
+
+    fun requestMasterTotpGate(title: String, onAuthorized: () -> Unit) {
+        if (!WakeLockKeyStore.isTotpLocked(context)) {
+            isTotpPaired = false
+            Toast.makeText(
+                context,
+                "Pair SENTINEL KEY once to unlock Master Controls",
+                Toast.LENGTH_SHORT
+            ).show()
+            showOneTimeSetupDialog = true
+            return
+        }
+        totpDialogTitle = title
+        pendingVerifiedAction = onAuthorized
+        showTotpUnlockDialog = true
+    }
 
     fun syncLivePrefs() {
         isGymActive = prefs.getBoolean("is_gym_active", false)
@@ -259,6 +290,7 @@ fun MainDashboardScreen() {
         CoroutineScope(Dispatchers.IO).launch {
             val list = db.alarmDao().getAllAlarms()
             val updatedPerms = checkPermissions(context)
+            val totpLockedNow = WakeLockKeyStore.isTotpLocked(context)
             val activeInPrefs = prefs.getBoolean("is_surveillance_active", false)
             val activeInDb = list.any { it.isSurveillanceActive }
             val isRunning = activeInPrefs || activeInDb
@@ -272,12 +304,13 @@ fun MainDashboardScreen() {
                 }
             }
 
-            // Keep Home Screen Apple/One UI Widget synced with latest schedule & permissions
+            // Sync all 4 Monochrome Home Screen Widgets
             WakelockWidgetProvider.requestUpdate(context)
 
             withContext(Dispatchers.Main) {
                 alarms = list
                 permissionState = updatedPerms
+                isTotpPaired = totpLockedNow
                 isSurveillanceActive = isRunning
                 activeCurrentCheck = curCheck
                 activeTotalChecks = totChecks
@@ -345,6 +378,7 @@ fun MainDashboardScreen() {
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // HEADER
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -361,42 +395,147 @@ fun MainDashboardScreen() {
                             color = TextPrimary
                         )
                         Text(
-                            text = "TAMPER-PROOF DISCIPLINE",
+                            text = if (isTotpPaired) "SENTINEL KEY LOCKED ✓" else "SETUP REQUIRED",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp,
-                            color = TextMuted
+                            color = if (isTotpPaired) LaserGreen else WarningAmber
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .background(DarkSurface, RoundedCornerShape(4.dp))
-                            .border(
-                                1.dp,
-                                when {
-                                    isSystemLocked -> ThreatCrimson
-                                    permissionState.isAllGranted -> LaserGreen
-                                    else -> ThreatCrimson
-                                },
-                                RoundedCornerShape(4.dp)
-                            )
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = when {
-                                isGymActive -> "GYM SESSION LOCKED"
-                                isSurveillanceActive -> "SURVEILLANCE LOCKED"
-                                permissionState.isAllGranted -> "ARMED"
-                                else -> "UNPROTECTED"
-                            },
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 10.sp,
-                            color = when {
-                                isSystemLocked -> ThreatCrimson
-                                permissionState.isAllGranted -> LaserGreen
-                                else -> ThreatCrimson
+                        if (isTotpPaired) {
+                            Box(
+                                modifier = Modifier
+                                    .background(DarkSurface, RoundedCornerShape(4.dp))
+                                    .border(1.dp, SubtleBorder, RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        if (isSystemLocked) {
+                                            Toast.makeText(
+                                                context,
+                                                "LOCKED DURING ACTIVE PROTOCOL",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        } else {
+                                            requestMasterTotpGate("UNLOCK MASTER SETTINGS") {
+                                                showMasterSettingsDialog = true
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Settings,
+                                        contentDescription = "Master Settings",
+                                        tint = TextSecondary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "MASTER",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = TextSecondary
+                                    )
+                                }
                             }
-                        )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .background(DarkSurface, RoundedCornerShape(4.dp))
+                                .border(
+                                    1.dp,
+                                    when {
+                                        isSystemLocked -> ThreatCrimson
+                                        permissionState.isAllGranted && isTotpPaired -> LaserGreen
+                                        else -> ThreatCrimson
+                                    },
+                                    RoundedCornerShape(4.dp)
+                                )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isGymActive -> "GYM LOCKED"
+                                    isSurveillanceActive -> "AWAKE LOCKED"
+                                    permissionState.isAllGranted && isTotpPaired -> "ARMED"
+                                    else -> "UNPROTECTED"
+                                },
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
+                                color = when {
+                                    isSystemLocked -> ThreatCrimson
+                                    permissionState.isAllGranted && isTotpPaired -> LaserGreen
+                                    else -> ThreatCrimson
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // SEPARATED 1-TIME SENTINEL KEY SETUP CARD (PERMANENTLY BURNED ONCE LOCKED)
+            if (!isTotpPaired) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, WarningAmber, RoundedCornerShape(8.dp)),
+                        colors = CardDefaults.cardColors(containerColor = ElevatedSurface),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = WarningAmber,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "PAIR SENTINEL KEY (1-TIME SETUP)",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = WarningAmber
+                                )
+                            }
+
+                            Text(
+                                text = "Static Master PIN is permanently disabled. Pair your accountability partner's SENTINEL KEY phone once via QR + BLE proximity. Setup QR burns permanently after verification.",
+                                fontSize = 11.sp,
+                                color = TextSecondary
+                            )
+
+                            Button(
+                                onClick = { showOneTimeSetupDialog = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = LaserGreen),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "START 1-TIME PAIRING SETUP",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = PureBlack
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -480,7 +619,7 @@ fun MainDashboardScreen() {
                                 Text(
                                     text = if (gymLastDistance >= 0f) {
                                         if (gymLastDistance < 1000f) "${gymLastDistance.toInt()}m"
-                                        else String.format("%.2fkm", gymLastDistance / 1000f)
+                                        else String.format(Locale.US, "%.2fkm", gymLastDistance / 1000f)
                                     } else "GPS...",
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 11.sp,
@@ -597,8 +736,7 @@ fun MainDashboardScreen() {
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
-                                selectedAlarmForPin = alarm
-                                pendingAction = {
+                                requestMasterTotpGate("EDIT PROTOCOL // TOTP") {
                                     editingAlarm = alarm
                                     showConfigDialog = true
                                 }
@@ -613,11 +751,11 @@ fun MainDashboardScreen() {
                                 ).show()
                             } else {
                                 if (alarm.isEnabled) {
-                                    selectedAlarmForPin = alarm
-                                    pendingAction = {
-                                        alarmForDeactivation = alarm
+                                    requestMasterTotpGate("PAUSE / SKIP PROTOCOL") {
+                                        alarmForPauseOptions = alarm
                                     }
                                 } else {
+                                    // Re-arming an inactive protocol is always allowed immediately
                                     CoroutineScope(Dispatchers.IO).launch {
                                         val rearmed = alarm.copy(
                                             isEnabled = true,
@@ -631,6 +769,23 @@ fun MainDashboardScreen() {
                                 }
                             }
                         },
+                        onResumeEarly = {
+                            if (!isSystemLocked) {
+                                CoroutineScope(Dispatchers.IO).launch {
+                                    val resumed = alarm.copy(
+                                        isEnabled = true,
+                                        skipNextOnce = false,
+                                        pauseUntilTimestamp = 0L
+                                    )
+                                    db.alarmDao().updateAlarm(resumed)
+                                    AlarmScheduler.scheduleAlarm(context, resumed)
+                                    refreshAlarms()
+                                    withContext(Dispatchers.Main) {
+                                        Toast.makeText(context, "PROTOCOL RESUMED ✓", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        },
                         onDelete = {
                             if (isSystemLocked) {
                                 Toast.makeText(
@@ -639,8 +794,7 @@ fun MainDashboardScreen() {
                                     Toast.LENGTH_SHORT
                                 ).show()
                             } else {
-                                selectedAlarmForPin = alarm
-                                pendingAction = {
+                                requestMasterTotpGate("DELETE PROTOCOL // TOTP") {
                                     CoroutineScope(Dispatchers.IO).launch {
                                         AlarmScheduler.cancelAlarm(context, alarm.id)
                                         db.alarmDao().deleteAlarm(alarm)
@@ -654,52 +808,97 @@ fun MainDashboardScreen() {
             }
         }
 
-        selectedAlarmForPin?.let { alarm ->
-            MasterPinVerificationDialog(
-                correctHash = alarm.masterPinHash,
+        // MASTER TOTP + BLE PROXIMITY VERIFICATION DIALOG
+        if (showTotpUnlockDialog) {
+            MasterTotpVerificationDialog(
+                title = totpDialogTitle,
+                subtitle = "Partner's SENTINEL KEY phone must be within 3–5m to receive BLE beacon.",
                 onDismiss = {
-                    selectedAlarmForPin = null
-                    pendingAction = null
+                    showTotpUnlockDialog = false
+                    pendingVerifiedAction = null
                 },
                 onSuccess = {
-                    pendingAction?.invoke()
-                    selectedAlarmForPin = null
-                    pendingAction = null
+                    val actionToRun = pendingVerifiedAction
+                    showTotpUnlockDialog = false
+                    pendingVerifiedAction = null
+                    actionToRun?.invoke()
+                },
+                onRequireSetup = {
+                    showOneTimeSetupDialog = true
                 }
             )
         }
 
-        alarmForDeactivation?.let { targetAlarm ->
+        // ONE-TIME SETUP DIALOG (BURNS QR PERMANENTLY AFTER VERIFICATION)
+        if (showOneTimeSetupDialog) {
+            SentinelKeySetupDialog(
+                isRePairingMode = false,
+                onDismiss = { showOneTimeSetupDialog = false },
+                onPairedAndLocked = {
+                    showOneTimeSetupDialog = false
+                    isTotpPaired = true
+                    refreshAlarms()
+                }
+            )
+        }
+
+        // MASTER SETTINGS DIALOG (ACCESSIBLE ONLY AFTER LIVE TOTP UNLOCK)
+        if (showMasterSettingsDialog) {
+            MasterSettingsDialog(
+                onDismiss = { showMasterSettingsDialog = false },
+                onStartRePair = { showRePairDialog = true }
+            )
+        }
+
+        // SAFE RE-PAIRING DIALOG (3-MIN RAM-ONLY ROLLBACK)
+        if (showRePairDialog) {
+            SentinelKeySetupDialog(
+                isRePairingMode = true,
+                onDismiss = { showRePairDialog = false },
+                onPairedAndLocked = {
+                    showRePairDialog = false
+                    isTotpPaired = true
+                    refreshAlarms()
+                }
+            )
+        }
+
+        // PROTOCOL PAUSE OPTIONS (STRICTLY 2 OPTIONS ONLY: 1-TIME SKIP OR MAX 10 DAYS PAUSE)
+        alarmForPauseOptions?.let { targetAlarm ->
             ProtocolDeactivationOptionsDialog(
                 alarm = targetAlarm,
-                onDismiss = { alarmForDeactivation = null },
+                onDismiss = { alarmForPauseOptions = null },
                 onSkipOnce = {
                     CoroutineScope(Dispatchers.IO).launch {
-                        val updated = targetAlarm.copy(skipNextOnce = true)
+                        val updated = targetAlarm.copy(
+                            isEnabled = true,
+                            skipNextOnce = true
+                        )
                         db.alarmDao().updateAlarm(updated)
+                        AlarmScheduler.scheduleAlarm(context, updated)
                         refreshAlarms()
-                        withContext(Dispatchers.Main) { alarmForDeactivation = null }
+                        withContext(Dispatchers.Main) {
+                            alarmForPauseOptions = null
+                            Toast.makeText(context, "NEXT CYCLE SKIPPED (1-TIME) ✓", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 },
                 onPauseTillDate = { pauseTimestamp ->
                     CoroutineScope(Dispatchers.IO).launch {
-                        val updated = targetAlarm.copy(pauseUntilTimestamp = pauseTimestamp)
-                        db.alarmDao().updateAlarm(updated)
-                        refreshAlarms()
-                        withContext(Dispatchers.Main) { alarmForDeactivation = null }
-                    }
-                },
-                onTurnOffIndefinite = {
-                    CoroutineScope(Dispatchers.IO).launch {
+                        val now = System.currentTimeMillis()
+                        val clampedTimestamp = pauseTimestamp.coerceIn(now + 60_000L, now + MAX_PAUSE_MILLIS)
                         val updated = targetAlarm.copy(
-                            isEnabled = false,
+                            isEnabled = true,
                             skipNextOnce = false,
-                            pauseUntilTimestamp = 0L
+                            pauseUntilTimestamp = clampedTimestamp
                         )
                         db.alarmDao().updateAlarm(updated)
-                        AlarmScheduler.cancelAlarm(context, targetAlarm.id)
+                        AlarmScheduler.scheduleAlarm(context, updated)
                         refreshAlarms()
-                        withContext(Dispatchers.Main) { alarmForDeactivation = null }
+                        withContext(Dispatchers.Main) {
+                            alarmForPauseOptions = null
+                            Toast.makeText(context, "PAUSED (AUTO-RESUMES ON DATE) ✓", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             )
@@ -740,8 +939,7 @@ fun ProtocolDeactivationOptionsDialog(
     alarm: AlarmEntity,
     onDismiss: () -> Unit,
     onSkipOnce: () -> Unit,
-    onPauseTillDate: (Long) -> Unit,
-    onTurnOffIndefinite: () -> Unit
+    onPauseTillDate: (Long) -> Unit
 ) {
     val context = LocalContext.current
 
@@ -750,7 +948,7 @@ fun ProtocolDeactivationOptionsDialog(
         containerColor = DarkSurface,
         title = {
             Text(
-                text = "PROTOCOL OVERRIDE CONTROLS",
+                text = "PROTOCOL PAUSE CONTROLS",
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 15.sp,
@@ -763,12 +961,13 @@ fun ProtocolDeactivationOptionsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Select suspension mode for this protocol:",
+                    text = "Permanent turn-off is disabled. Choose temporary suspension (auto-resumes automatically):",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = TextSecondary
                 )
 
+                // OPTION 1: SKIP NEXT CYCLE (1-TIME)
                 Button(
                     onClick = onSkipOnce,
                     colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
@@ -784,17 +983,20 @@ fun ProtocolDeactivationOptionsDialog(
                             color = TextPrimary
                         )
                         Text(
-                            text = "Skips only the upcoming alarm run. Re-arms automatically afterwards.",
+                            text = "Skips only the upcoming alarm run. Re-arms automatically right afterwards.",
                             fontSize = 10.sp,
                             color = TextMuted
                         )
                     }
                 }
 
+                // OPTION 2: PAUSE UNTIL SPECIFIC DATE (HARD CAPPED AT MAX 10 DAYS)
                 Button(
                     onClick = {
+                        val now = System.currentTimeMillis()
+                        val maxPauseMillis = now + MAX_PAUSE_MILLIS
                         val calendar = Calendar.getInstance()
-                        DatePickerDialog(
+                        val dateDialog = DatePickerDialog(
                             context,
                             { _, year, month, day ->
                                 TimePickerDialog(
@@ -802,8 +1004,32 @@ fun ProtocolDeactivationOptionsDialog(
                                     { _, hour, minute ->
                                         val targetCal = Calendar.getInstance().apply {
                                             set(year, month, day, hour, minute, 0)
+                                            set(Calendar.MILLISECOND, 0)
                                         }
-                                        onPauseTillDate(targetCal.timeInMillis)
+                                        val selectedMillis = targetCal.timeInMillis
+                                        val currentNow = System.currentTimeMillis()
+                                        val currentMax = currentNow + MAX_PAUSE_MILLIS
+
+                                        when {
+                                            selectedMillis <= currentNow -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Select a future date/time within 10 days",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                            selectedMillis > currentMax -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Capped at maximum 10-day pause limit",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                onPauseTillDate(currentMax)
+                                            }
+                                            else -> {
+                                                onPauseTillDate(selectedMillis)
+                                            }
+                                        }
                                     },
                                     calendar.get(Calendar.HOUR_OF_DAY),
                                     calendar.get(Calendar.MINUTE),
@@ -813,44 +1039,25 @@ fun ProtocolDeactivationOptionsDialog(
                             calendar.get(Calendar.YEAR),
                             calendar.get(Calendar.MONTH),
                             calendar.get(Calendar.DAY_OF_MONTH)
-                        ).show()
+                        )
+                        dateDialog.datePicker.minDate = now
+                        dateDialog.datePicker.maxDate = maxPauseMillis
+                        dateDialog.show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
                     shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, SubtleBorder, RoundedCornerShape(6.dp))
+                    modifier = Modifier.fillMaxWidth().border(1.dp, WarningAmber, RoundedCornerShape(6.dp))
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         Text(
-                            text = "2. PAUSE UNTIL SPECIFIC DATE",
+                            text = "2. PAUSE UNTIL DATE (MAX 10 DAYS)",
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             color = WarningAmber
                         )
                         Text(
-                            text = "Suspends alarms until your designated date/time, then auto-resumes.",
-                            fontSize = 10.sp,
-                            color = TextMuted
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = onTurnOffIndefinite,
-                    colors = ButtonDefaults.buttonColors(containerColor = ElevatedSurface),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, ThreatCrimson, RoundedCornerShape(6.dp))
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-                        Text(
-                            text = "3. DEACTIVATE INDEFINITELY",
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = ThreatCrimson
-                        )
-                        Text(
-                            text = "Completely disables protocol until manually re-enabled.",
+                            text = "Pick any resume date within 10 days. Protocol auto-activates when timer ends.",
                             fontSize = 10.sp,
                             color = TextMuted
                         )
@@ -872,6 +1079,7 @@ fun AlarmProtocolCard(
     alarm: AlarmEntity,
     onCardClick: () -> Unit,
     onToggle: () -> Unit,
+    onResumeEarly: () -> Unit,
     onDelete: () -> Unit
 ) {
     val amPm = if (alarm.hour >= 12) "PM" else "AM"
@@ -880,10 +1088,11 @@ fun AlarmProtocolCard(
         alarm.hour > 12 -> alarm.hour - 12
         else -> alarm.hour
     }
-    val timeFormatted = String.format("%02d:%02d", displayHour, alarm.minute)
+    val timeFormatted = String.format(Locale.US, "%02d:%02d", displayHour, alarm.minute)
 
     val audioBadge = if (alarm.ringtoneUri.isNotBlank()) " • [CUSTOM AUDIO]" else ""
 
+    val isTemporarilySuspended = alarm.skipNextOnce || alarm.pauseUntilTimestamp > System.currentTimeMillis()
     val suspensionBadge = when {
         alarm.skipNextOnce -> " • [NEXT RUN SKIPPED]"
         alarm.pauseUntilTimestamp > System.currentTimeMillis() -> {
@@ -1037,6 +1246,25 @@ fun AlarmProtocolCard(
                     )
                 }
             }
+
+            if (isTemporarilySuspended) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .background(ElevatedSurface, RoundedCornerShape(6.dp))
+                        .border(1.dp, LaserGreen, RoundedCornerShape(6.dp))
+                        .clickable { onResumeEarly() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = "RESUME NOW (CANCEL PAUSE/SKIP) ✓",
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        color = LaserGreen
+                    )
+                }
+            }
         }
     }
 }
@@ -1132,10 +1360,7 @@ fun AddOrEditProtocolDialog(
 
     // PENALTY GAUNTLET OPTIONS
     var penaltyRounds by remember { mutableIntStateOf(alarmToEdit?.penaltyRoundsCount ?: 100) }
-    var penaltyCooldownSec by remember { mutableStateOf(alarmToEdit?.penaltyCooldownSeconds ?: 43200L) }
-
-    var masterPin by remember { mutableStateOf("") }
-    var confirmPin by remember { mutableStateOf("") }
+    var penaltyCooldownSec by remember { mutableLongStateOf(alarmToEdit?.penaltyCooldownSeconds ?: 43200L) }
     var errorMessage by remember { mutableStateOf("") }
 
     val displayHour = when {
@@ -1253,7 +1478,7 @@ fun AddOrEditProtocolDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = String.format("%02d:%02d", displayHour, minute),
+                                text = String.format(Locale.US, "%02d:%02d", displayHour, minute),
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 32.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1277,7 +1502,7 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // 2. Day Selector (Exact Android Calendar.DAY_OF_WEEK mapping: Sun=1, Mon=2..Sat=7)
+                // 2. Day Selector
                 item {
                     Text("REPEAT PROTOCOL DAYS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1325,7 +1550,6 @@ fun AddOrEditProtocolDialog(
                 // GYM LOCATION PROTOCOL CONFIGURATION BLOCK
                 // =========================================================
                 if (isGymMode) {
-                    // GYM STAY DURATION (EXACT HOURS & MINUTES)
                     item {
                         ExactHoursMinutesPicker(
                             title = "GYM STAY TIMER (REQUIRED WORKOUT TIME)",
@@ -1345,7 +1569,6 @@ fun AddOrEditProtocolDialog(
                         )
                     }
 
-                    // TOTAL PENALTY WINDOW (EXACT HOURS & MINUTES)
                     item {
                         ExactHoursMinutesPicker(
                             title = "TOTAL PENALTY WINDOW (DEADLINE)",
@@ -1364,7 +1587,6 @@ fun AddOrEditProtocolDialog(
                         )
                     }
 
-                    // DISTANCE PRESET (CLOSE 120m vs FAR 1km+)
                     item {
                         Text(
                             text = "S-TIER GPS PRECISION PRESET",
@@ -1408,7 +1630,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // GYM ANCHOR CALIBRATION
                     item {
                         val isGymSet = gymLat != 0.0 || gymLng != 0.0
                         Column(
@@ -1500,7 +1721,6 @@ fun AddOrEditProtocolDialog(
                                 }
                             }
 
-                            // Gym Radius Fine Tuning
                             HorizontalDivider(color = SubtleBorder, thickness = 1.dp)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1522,7 +1742,6 @@ fun AddOrEditProtocolDialog(
                                 }
                             }
 
-                            // Accuracy Gate Fine Tuning
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1552,7 +1771,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // HOME EXCLUSION SHIELD (FOR 120m CLOSE GYM)
                     item {
                         val isHomeSet = homeLat != 0.0 || homeLng != 0.0
                         val isGymSet = gymLat != 0.0 || gymLng != 0.0
@@ -1675,7 +1893,6 @@ fun AddOrEditProtocolDialog(
                                     }
                                 }
 
-                                // Home Exclusion Radius Stepper
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1696,7 +1913,6 @@ fun AddOrEditProtocolDialog(
                                     }
                                 }
 
-                                // Live Distance Separation Audit between Home & Gym
                                 if (isHomeSet && isGymSet) {
                                     val separation = computeMetersBetween(homeLat, homeLng, gymLat, gymLng)
                                     val safeMargin = separation > (gymRadiusMeters + homeExclusionMeters)
@@ -1717,9 +1933,8 @@ fun AddOrEditProtocolDialog(
                     }
                 } else {
                     // =========================================================
-                    // MORNING WAKE-UP CONFIGURATION BLOCK (100% INTACT)
+                    // MORNING WAKE-UP CONFIGURATION BLOCK
                     // =========================================================
-                    // 3. PHYSICAL DESK QR ANCHOR
                     item {
                         Text(
                             text = "PHYSICAL DESK QR ANCHOR",
@@ -1812,7 +2027,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // 6. Normal Math Rounds
                     item {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text("NORMAL MATH ROUNDS", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
@@ -1833,7 +2047,7 @@ fun AddOrEditProtocolDialog(
                                 }
 
                                 Text(
-                                    text = String.format("%02d", rounds),
+                                    text = String.format(Locale.US, "%02d", rounds),
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 24.sp,
                                     fontWeight = FontWeight.Bold,
@@ -1854,7 +2068,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // 7. Difficulty
                     item {
                         Text("MISSION DIFFICULTY (6-CHAIN)", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
                         Spacer(modifier = Modifier.height(4.dp))
@@ -1873,7 +2086,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // 8. Taper Interval & Durations
                     item {
                         Text(
                             text = "PHASE 1: TAPER CHECK INTERVAL",
@@ -1939,7 +2151,6 @@ fun AddOrEditProtocolDialog(
                         }
                     }
 
-                    // 9. Regular Checks & Total Duration
                     item {
                         Text("REGULAR CHECK INTERVAL", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = TextMuted)
                         Spacer(modifier = Modifier.height(6.dp))
@@ -2085,7 +2296,7 @@ fun AddOrEditProtocolDialog(
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("MASTER PIN COOLDOWN PERIOD", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
+                    Text("MASTER TOTP COOLDOWN PERIOD", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = TextMuted)
                     val cooldownOptions = listOf(
                         300L to "5m (Test)",
                         21600L to "6 Hours",
@@ -2111,42 +2322,29 @@ fun AddOrEditProtocolDialog(
                     }
                 }
 
-                // COMMON: MASTER PIN
+                // GLOBAL SECURITY NOTICE (STATIC PIN REMOVED)
                 item {
-                    Text(
-                        if (alarmToEdit != null) "UPDATE MASTER PIN (OR LEAVE BLANK TO KEEP)" else "SET MASTER PIN (4-8 DIGITS)",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = TextMuted
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = masterPin,
-                        onValueChange = { if (it.length <= 8) masterPin = it },
-                        label = { Text("Master PIN") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LaserGreen,
-                            unfocusedBorderColor = SubtleBorder
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(PureBlack, RoundedCornerShape(8.dp))
+                            .border(1.dp, SubtleBorder, RoundedCornerShape(8.dp))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = "PROTECTED BY GLOBAL SENTINEL KEY (TOTP + BLE PROXIMITY). No per-alarm static PIN required.",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp,
+                            color = TextSecondary
                         )
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = confirmPin,
-                        onValueChange = { if (it.length <= 8) confirmPin = it },
-                        label = { Text("Confirm PIN") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LaserGreen,
-                            unfocusedBorderColor = SubtleBorder
-                        )
-                    )
+                    }
+
                     if (errorMessage.isNotEmpty()) {
                         Text(
                             text = errorMessage,
                             color = ThreatCrimson,
                             fontSize = 11.sp,
-                            modifier = Modifier.padding(top = 4.dp)
+                            modifier = Modifier.padding(top = 6.dp)
                         )
                     }
                 }
@@ -2174,19 +2372,7 @@ fun AddOrEditProtocolDialog(
                         isGymMode && windowTotalSec <= stayTotalSec -> {
                             errorMessage = "Penalty Window must be longer than Gym Stay Timer"
                         }
-                        alarmToEdit == null && masterPin.length < 4 -> {
-                            errorMessage = "PIN must be at least 4 digits"
-                        }
-                        masterPin.isNotEmpty() && masterPin != confirmPin -> {
-                            errorMessage = "PIN confirmation does not match"
-                        }
                         else -> {
-                            val pinHash = if (masterPin.isNotEmpty()) {
-                                WakelockSecurity.hashPin(masterPin)
-                            } else {
-                                alarmToEdit?.masterPinHash ?: ""
-                            }
-
                             val updatedAlarm = AlarmEntity(
                                 id = alarmToEdit?.id ?: 0L,
                                 hour = hour24,
@@ -2202,7 +2388,7 @@ fun AddOrEditProtocolDialog(
                                 taperDurationSeconds = taperDurationSec,
                                 wakeUpIntervalSeconds = wakeIntervalSec,
                                 wakeUpTotalDurationSeconds = wakeDurationSec,
-                                masterPinHash = pinHash,
+                                masterPinHash = alarmToEdit?.masterPinHash ?: "",
                                 qrPayload = qrPayload,
                                 qrChecksCount = qrChecksCount,
                                 penaltyRoundsCount = penaltyRounds,
@@ -2346,7 +2532,7 @@ private fun ExactHoursMinutesPicker(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SmallStepButton("-") { if (hours > 0) onHoursChange(hours - 1) }
                     Text(
-                        text = String.format("%02dh", hours),
+                        text = String.format(Locale.US, "%02dh", hours),
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
@@ -2365,7 +2551,7 @@ private fun ExactHoursMinutesPicker(
                         if (minutes > 0) onMinutesChange(minutes - 1) else onMinutesChange(59)
                     }
                     Text(
-                        text = String.format("%02dm", minutes),
+                        text = String.format(Locale.US, "%02dm", minutes),
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         fontSize = 17.sp,
