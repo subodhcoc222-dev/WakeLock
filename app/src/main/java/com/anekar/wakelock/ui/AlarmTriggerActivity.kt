@@ -45,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import com.anekar.wakelock.data.WakelockSecurity
+import com.anekar.wakelock.auth.MasterTotpVerificationDialog
 import com.anekar.wakelock.data.database.WakelockDatabase
 import com.anekar.wakelock.data.model.AlarmEntity
 import com.anekar.wakelock.data.model.MissionDifficulty
@@ -65,6 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -74,7 +75,7 @@ fun formatCooldownTime(millis: Long): String {
     val hours = totalSeconds / 3600
     val minutes = (totalSeconds % 3600) / 60
     val seconds = totalSeconds % 60
-    return String.format("%02dh %02dm %02ds", hours, minutes, seconds)
+    return String.format(Locale.US, "%02dh %02dm %02ds", hours, minutes, seconds)
 }
 
 private fun formatGymTimerHms(totalSeconds: Int): String {
@@ -82,7 +83,7 @@ private fun formatGymTimerHms(totalSeconds: Int): String {
     val h = safe / 3600
     val m = (safe % 3600) / 60
     val s = safe % 60
-    return String.format("%02d:%02d:%02d", h, m, s)
+    return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
 class AlarmTriggerActivity : ComponentActivity() {
@@ -152,7 +153,7 @@ class AlarmTriggerActivity : ComponentActivity() {
 
         isGymMode = incomingIntent.getBooleanExtra("IS_GYM_MODE", false)
         if (isGymMode) {
-            // Gym Mode allows switching apps (e.g. calls / Fake GPS) while alarm keeps ringing continuously in background
+            // Gym Mode allows switching apps while alarm keeps ringing continuously in background
             isWakeUpCheck = false
             isLockdownActive = false
             prefs.edit().putBoolean("is_lockdown_active", false).apply()
@@ -302,7 +303,7 @@ class AlarmTriggerActivity : ComponentActivity() {
             mutableLongStateOf((windowEndTime - System.currentTimeMillis()).coerceAtLeast(0L))
         }
 
-        var showPinDialog by remember { mutableStateOf(false) }
+        var showTotpDialog by remember { mutableStateOf(false) }
 
         // Poll live GPS telemetry from GymLocationService every 500ms
         LaunchedEffect(Unit) {
@@ -408,7 +409,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                         Text(
                             text = if (distanceToGym >= 0f) {
                                 if (distanceToGym < 1000f) "${distanceToGym.toInt()} m"
-                                else String.format("%.2f km", distanceToGym / 1000f)
+                                else String.format(Locale.US, "%.2f km", distanceToGym / 1000f)
                             } else {
                                 "GPS..."
                             },
@@ -542,23 +543,25 @@ class AlarmTriggerActivity : ComponentActivity() {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "[ EMERGENCY MASTER PIN ]",
+                    text = "[ EMERGENCY MASTER TOTP ]",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = TextMuted,
-                    modifier = Modifier.clickable { showPinDialog = true }
+                    modifier = Modifier.clickable { showTotpDialog = true }
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
-            if (showPinDialog && alarm != null) {
-                MasterPinVerificationDialog(
-                    correctHash = alarm.masterPinHash,
+            if (showTotpDialog) {
+                MasterTotpVerificationDialog(
+                    title = "EMERGENCY GYM OVERRIDE",
+                    subtitle = "Partner's SENTINEL KEY phone must be within 3–5m to terminate the active gym protocol.",
                     isCooldownActive = false,
                     cooldownRemainingMillis = 0L,
-                    onDismiss = { showPinDialog = false },
+                    onDismiss = { showTotpDialog = false },
                     onSuccess = {
+                        showTotpDialog = false
                         isLockdownActive = false
                         val stopGymIntent = Intent(this@AlarmTriggerActivity, GymLocationService::class.java).apply {
                             action = GymLocationService.ACTION_TERMINATE_WITH_PIN
@@ -1100,7 +1103,7 @@ class AlarmTriggerActivity : ComponentActivity() {
         var feedbackMessage by remember { mutableStateOf<String?>(null) }
         var isAnswerCorrect by remember { mutableStateOf(false) }
         var isAdvancingRound by remember { mutableStateOf(false) }
-        var showPinDialog by remember { mutableStateOf(false) }
+        var showTotpDialog by remember { mutableStateOf(false) }
 
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
 
@@ -1255,7 +1258,7 @@ class AlarmTriggerActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "MASTER PIN LOCKOUT",
+                                text = "MASTER TOTP LOCKOUT",
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -1387,24 +1390,26 @@ class AlarmTriggerActivity : ComponentActivity() {
 
                 Text(
                     text = if (isPunishment && liveCooldownMillis > 0L) {
-                        "[ EMERGENCY MASTER PIN (LOCKED: ${formatCooldownTime(liveCooldownMillis)}) ]"
+                        "[ EMERGENCY MASTER TOTP (LOCKED: ${formatCooldownTime(liveCooldownMillis)}) ]"
                     } else {
-                        "[ EMERGENCY MASTER PIN ]"
+                        "[ EMERGENCY MASTER TOTP ]"
                     },
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
                     color = if (isPunishment && liveCooldownMillis > 0L) WarningAmber else TextMuted,
-                    modifier = Modifier.clickable { showPinDialog = true }
+                    modifier = Modifier.clickable { showTotpDialog = true }
                 )
             }
 
-            if (showPinDialog) {
-                MasterPinVerificationDialog(
-                    correctHash = alarm.masterPinHash,
+            if (showTotpDialog) {
+                MasterTotpVerificationDialog(
+                    title = if (isPunishment) "PENALTY TOTP OVERRIDE" else "ALARM TOTP OVERRIDE",
+                    subtitle = "Partner's SENTINEL KEY phone must be within 3–5m to override active protocol.",
                     isCooldownActive = isPunishment && liveCooldownMillis > 0L,
                     cooldownRemainingMillis = liveCooldownMillis,
-                    onDismiss = { showPinDialog = false },
+                    onDismiss = { showTotpDialog = false },
                     onSuccess = {
+                        showTotpDialog = false
                         isLockdownActive = false
                         prefs.edit()
                             .putBoolean("is_lockdown_active", false)
@@ -1547,124 +1552,4 @@ fun NumericKeypad(
             }
         }
     }
-}
-
-@Composable
-fun MasterPinVerificationDialog(
-    correctHash: String,
-    isCooldownActive: Boolean = false,
-    cooldownRemainingMillis: Long = 0L,
-    onDismiss: () -> Unit,
-    onSuccess: () -> Unit
-) {
-    var enteredPin by remember { mutableStateOf("") }
-    var isError by remember { mutableStateOf(false) }
-
-    val isActuallyLocked = isCooldownActive && cooldownRemainingMillis > 0L
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = DarkSurface,
-        title = {
-            Text(
-                text = if (isActuallyLocked) "PIN OVERRIDE LOCKED" else "ENTER MASTER PIN",
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp,
-                color = ThreatCrimson
-            )
-        },
-        text = {
-            Column {
-                if (isActuallyLocked) {
-                    Text(
-                        text = "PENALTY COOLDOWN ACTIVE // BYPASS RESTRICTED",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ThreatCrimson
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(ElevatedSurface, RoundedCornerShape(6.dp))
-                            .border(1.dp, WarningAmber, RoundedCornerShape(6.dp))
-                            .padding(12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "TIME REMAINING",
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp,
-                                color = TextMuted
-                            )
-                            Text(
-                                text = formatCooldownTime(cooldownRemainingMillis),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WarningAmber
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Master PIN is completely disabled until cooldown timer hits zero.\nPowering off phone resets timer back to beginning.",
-                        fontSize = 11.sp,
-                        color = TextSecondary
-                    )
-                } else {
-                    Text(
-                        text = "Authorization required to override protocol.",
-                        fontSize = 12.sp,
-                        color = TextSecondary
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedTextField(
-                        value = enteredPin,
-                        onValueChange = { if (it.length <= 8) enteredPin = it },
-                        singleLine = true,
-                        isError = isError,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = LaserGreen,
-                            unfocusedBorderColor = SubtleBorder,
-                            focusedTextColor = TextPrimary
-                        )
-                    )
-                    if (isError) {
-                        Text(
-                            text = "INVALID PIN // ACCESS DENIED",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = ThreatCrimson,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (!isActuallyLocked) {
-                Button(
-                    onClick = {
-                        if (WakelockSecurity.verifyPin(enteredPin, correctHash)) {
-                            onSuccess()
-                        } else {
-                            isError = true
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = LaserGreen)
-                ) {
-                    Text("VERIFY", color = PureBlack, fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("CANCEL", color = TextSecondary)
-            }
-        }
-    )
 }
